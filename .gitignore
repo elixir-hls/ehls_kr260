@@ -1,0 +1,7 @@
+/_build/
+/deps/
+/doc/
+/tmp/
+__pycache__/
+*.pyc
+erl_crash.dump
