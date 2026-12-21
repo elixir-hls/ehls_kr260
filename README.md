@@ -1,0 +1,76 @@
+# ehls_kr260
+
+[Elixir HLS](https://github.com/elixir-hls/elixir-hls) on the AMD Kria KR260 with Nerves: circuits written in Elixir run
+in the FPGA, the application on the BEAM. This package builds the bitstream (LiteX, Vivado) and what Linux needs to load
+it; [ehls_nerves](https://github.com/elixir-hls/ehls_nerves) is the part on the board, and its README says what works.
+
+## Needs
+
+- Vivado 2024.2 (found in `/tools/Xilinx/Vivado`, else `VIVADO=<its directory>`), with `bootgen`; `dtc`; Python 3
+- the CIRCT 1.160.0 binaries, `CIRCT_BIN=<directory>`, and Icarus Verilog, as for Elixir HLS itself
+- a Nerves system for the KR260 with device tree overlays through configfs and `uio_pdrv_genirq`
+
+`mix ehls.doctor` shows what was found.
+
+## Use
+
+In a Nerves application:
+
+```elixir
+# mix.exs
+def project, do: [..., erlc_paths: ["build/gen"]]          # hw_kernels.erl, made by mix ehls.build
+
+defp deps, do: [..., {:ehls_kr260, github: "elixir-hls/ehls_kr260"}]
+```
+
+```elixir
+# config/config.exs
+config :elixir_hls, target: :kr260, soc: EHLS.SoC.LiteX, runtime: EHLS.Runtime.Nerves
+```
+
+```elixir
+defmodule MyApp.Blink do
+  use EHLS, blocks: [{EHLS.GPIO, board: [:led0, :led1]}]
+
+  defhls blink(_t :: u32, n :: u1) :: {u1, u1} do
+    {n, n + 1}
+  end
+
+  definstance blinker do
+    ticks(2) |> transform(0, &blink/2) |> pin_out(:led1)
+  end
+end
+```
+
+The FPGA is loaded by a process of the application, before those that use it:
+
+```elixir
+children = [{EHLS.Nerves.FPGA, otp_app: :my_app}, MyApp.Worker]    # MyApp.Worker: MyApp.Blink.blinker(:start), ...
+Supervisor.start_link(children, strategy: :rest_for_one)
+```
+
+```sh
+export MIX_TARGET=kr260
+mix deps.get
+mix ehls.setup      # once per machine: LiteX in a virtual environment in ~/.cache/ehls
+mix ehls.build      # the circuits, the bitstream, priv/ehls
+mix firmware        # then mix upload or mix burn, as for any Nerves application
+```
+
+`mix ehls.build` runs again what a change concerns: a change of Elixir code that leaves the circuits as they are does not
+start Vivado. Before the first one the compiler warns that `:hw_kernels` is undefined; that is the module it makes.
+
+A circuit's modules (the files of `lib/` with `use EHLS`) are compiled once more by `mix ehls.build`, by `elixirc`:
+they cannot use `Mix` or the application's config at their compile.
+
+Add to the application's `.gitignore`: `/build/` and `/priv/ehls/`.
+
+## The board
+
+| Part (`EHLS.GPIO`, `board:`) | |
+|---|---|
+| `:led0`, `:led1` | the two user LEDs |
+
+Other pins by LiteX's names of the KR260's connectors, `"pmod1:0"` to `"pmod4:7"` among them (3.3 V).
+
+The circuits' clock is 100 MHz, the processor's `pl_clk0`. Their registers are at 0xA0000000, on the port M_AXI_HPM0_FPD.

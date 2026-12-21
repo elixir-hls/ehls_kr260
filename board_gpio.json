@@ -1,0 +1,4 @@
+{
+  "led0": {"dir": "out", "pin": "som240_1:d13", "io_standard": "LVCMOS18"},
+  "led1": {"dir": "out", "pin": "som240_1:d14", "io_standard": "LVCMOS18"}
+}
