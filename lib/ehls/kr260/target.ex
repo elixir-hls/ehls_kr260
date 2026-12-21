@@ -1,0 +1,259 @@
+defmodule EHLS.KR260.Target do
+  @moduledoc """
+  The AMD Kria KR260 with Nerves as elixir-hls' Mix tasks see it (`EHLS.Target`): `mix ehls.build` makes the circuits of
+  the application, for the BEAM on the board (`ehls_nerves`).
+
+  | step | does | runs again when |
+  |---|---|---|
+  | `kernels` | the circuits, checked in simulation, and `build/gen/hw_kernels.erl` | lib/ or the packages' Elixir changed |
+  | `soc` | LiteX and Vivado: the bitstream | the circuits' files or the gateware changed |
+  | `overlay` | the application's `priv/ehls`: bitstream, device tree overlay, address map | the SoC changed |
+
+  Then `mix firmware` and `mix upload`, as for any Nerves application: it takes `priv/ehls`, and `build/gen` once it is in
+  its `erlc_paths`. All of them with `MIX_TARGET=kr260`.
+
+  The machine's settings (`EHLS.Machine`): `CIRCT_BIN`; `VIVADO` (Vivado's directory, found as the newest
+  `/tools/Xilinx/Vivado/*`, or from `vivado` on `PATH`); `EHLS_KR260_PYTHON` (a Python with LiteX, found where
+  `mix ehls.setup` made it).
+  """
+  @behaviour EHLS.Target
+
+  @me Path.expand("../../..", __DIR__)
+  @priv "priv/ehls"
+  @base 0xA0000000
+  @sys_clk_hz 100_000_000
+  @not_ours ~w(elixir_hls ehls_nerves ehls_kr260)a
+
+  @impl true
+  def name, do: :kr260
+
+  @impl true
+  def board_gpio, do: Path.join(@me, "board_gpio.json")
+
+  @impl true
+  def settings do
+    [
+      %{key: :vivado, env: "VIVADO", doc: "Vivado's directory (settings64.sh in it)", find: &find_vivado/0},
+      %{
+        key: :ehls_kr260_python,
+        env: "EHLS_KR260_PYTHON",
+        doc: "a Python with LiteX (mix ehls.setup makes one)",
+        find: fn -> if File.exists?(venv_python()), do: venv_python() end
+      }
+    ]
+  end
+
+  defp find_vivado do
+    installed = Path.wildcard("/tools/Xilinx/Vivado/*/settings64.sh") |> Enum.sort() |> List.last()
+
+    cond do
+      installed -> Path.dirname(installed)
+      exe = System.find_executable("vivado") -> exe |> Path.dirname() |> Path.dirname()
+      true -> nil
+    end
+  end
+
+  # one virtual environment per content of requirements.txt, for every application of the machine
+  defp venv do
+    vsn = :crypto.hash(:sha256, File.read!(requirements())) |> Base.encode16(case: :lower) |> binary_part(0, 12)
+    Path.join([EHLS.Machine.cache_dir(), "ehls_kr260", "litex-#{vsn}"])
+  end
+
+  defp venv_python, do: Path.join(venv(), "bin/python3")
+  defp requirements, do: Path.join(@me, "gateware/requirements.txt")
+
+  @impl true
+  def setup(_project, opts) do
+    cond do
+      File.exists?(venv_python()) and not Keyword.get(opts, :force, false) ->
+        Mix.shell().info("LiteX is set up in #{venv()} (mix ehls.setup --force: again)")
+
+      true ->
+        # made beside it and renamed: one that failed half way is not taken for one that works
+        new = venv() <> ".new"
+        for d <- [new, venv()], do: File.rm_rf!(d)
+        File.mkdir_p!(Path.dirname(new))
+        EHLS.Build.cmd!("python3", ["-m", "venv", new])
+        EHLS.Build.cmd!(Path.join(new, "bin/python3"), ["-m", "pip", "install", "-q", "-r", requirements()])
+        File.rename!(new, venv())
+        Mix.shell().info("LiteX is set up in #{venv()}")
+    end
+
+    :ok
+  end
+
+  @impl true
+  def steps(project) do
+    ehls = EHLS.Project.dep_path(:elixir_hls)
+    nerves = EHLS.Project.dep_path(:ehls_nerves)
+    pkgs = Enum.map(blocks(project), &EHLS.Project.dep_path/1)
+    files = kernel_files(project)
+    junk = [~r{/sim_[^/]*$}, ~r{elixirc\.log$}, ~r{__pycache__}, ~r{\.pyc$}]
+
+    [
+      %{
+        name: :kernels,
+        doc: "the circuits, checked in simulation (mix ehls.compile)",
+        inputs:
+          ["lib/**/*.ex", "#{ehls}/lib/**/*", "#{ehls}/priv/**/*", "#{nerves}/lib/ehls/runtime/*.ex", board_gpio()] ++
+            for(p <- pkgs, do: "#{p}/lib/**/*.ex"),
+        exclude: junk,
+        values: {files, blocks(project)},
+        outputs: ["build/hw/kernels.json", "build/gen/hw_kernels.erl"],
+        needs: [:circt_bin],
+        run: fn -> kernels(project, files, pkgs) end
+      },
+      %{
+        name: :soc,
+        doc: "the bitstream (LiteX, Vivado)",
+        inputs:
+          ["build/hw/**/*", "#{@me}/gateware/**/*", "#{ehls}/priv/**/*"] ++ for(p <- pkgs, do: "#{p}/gateware/**/*"),
+        exclude: junk,
+        values: @sys_clk_hz,
+        outputs: ["build/soc/csr.json", "build/soc/gateware/ehls.bit.bin"],
+        needs: [:vivado, :ehls_kr260_python],
+        run: fn -> soc(project, pkgs) end
+      },
+      %{
+        name: :overlay,
+        doc: "#{@priv}: the bitstream, the device tree overlay, the address map",
+        inputs: ["build/soc/csr.json", "build/soc/gateware/ehls.bit.bin", "build/hw/packages.json"],
+        values: {@base, @sys_clk_hz, overlay(@base, 0)},
+        outputs: for(f <- ~w(ehls.bit.bin ehls.dtbo ehls_map.etf), do: Path.join(@priv, f)),
+        run: fn -> write_priv(project) end
+      }
+    ]
+  end
+
+  defp kernels(_project, [], _pkgs), do: Mix.raise("no circuits: no file of lib/ has `use EHLS`")
+
+  # in the application's own Mix project: the runtime backend and the application's other modules are found there
+  defp kernels(project, files, pkgs) do
+    with_ = for p <- pkgs, f <- Path.wildcard(Path.join(p, "lib/*.ex")), arg <- ["--with", f], do: arg
+
+    EHLS.Build.cmd!("mix", ["ehls.compile", "--out", project.build] ++ with_ ++ files,
+      cd: project.root,
+      env:
+        EHLS.Machine.env(project) ++
+          [
+            {"EHLS_DEVICE", "generic"},
+            {"EHLS_SOC", "litex"},
+            {"EHLS_RUNTIME", "EHLS.Runtime.Nerves"},
+            {"EHLS_BOARD_GPIO", board_gpio()}
+          ]
+    )
+  end
+
+  defp soc(project, pkgs) do
+    out = Path.join(project.build, "soc")
+    python = EHLS.Machine.get(project, :ehls_kr260_python)
+    settings = Path.join(EHLS.Machine.get(project, :vivado), "settings64.sh")
+    File.rm_rf!(out)
+
+    env = [
+      {"ELIXIR_HLS", EHLS.Project.dep_path(:elixir_hls)},
+      {"EHLS_BLOCKS", Enum.join(pkgs, ":")},
+      {"SYS_CLK_HZ", to_string(@sys_clk_hz)}
+    ]
+
+    build = ~S(source "$1" && exec "$2" "$3" "$4" "$5")
+
+    args = [
+      "-c",
+      build,
+      "bash",
+      settings,
+      python,
+      Path.join(@me, "gateware/soc.py"),
+      Path.join(project.build, "hw"),
+      out
+    ]
+
+    EHLS.Build.cmd!("bash", args, cd: project.root, env: env)
+    EHLS.Build.cmd!(python, [Path.join(@me, "gateware/check_build.py"), out], cd: project.root)
+  end
+
+  defp write_priv(project) do
+    soc = Path.join(project.build, "soc")
+    priv = Path.join(project.root, @priv)
+    File.mkdir_p!(priv)
+    json = fn path -> path |> File.read!() |> JSON.decode!() end
+
+    map =
+      EHLS.Nerves.Map.build(
+        json.(Path.join(soc, "csr.json")),
+        json.(Path.join(project.build, "hw/packages.json")),
+        @base,
+        @sys_clk_hz
+      )
+
+    dtso = Path.join(soc, "ehls.dtso")
+    File.write!(dtso, overlay(@base, map.size))
+    dtbo = Path.join(priv, "ehls.dtbo")
+    EHLS.Build.cmd!("dtc", ["-@", "-q", "-I", "dts", "-O", "dtb", "-o", dtbo, dtso])
+    File.cp!(Path.join(soc, "gateware/ehls.bit.bin"), Path.join(priv, "ehls.bit.bin"))
+    EHLS.Nerves.Map.write!(map, Path.join(priv, "ehls_map.etf"))
+  end
+
+  @doc false
+  # Linux loads the bitstream (firmware-name), then what its FSBL would have set for this design: HPM0 (port 14, FPD's
+  # M_AXI_HPM0) 32 bits wide, the PL's resets released, pl_clk0 at the SoC's clock; then the registers as a uio device
+  def overlay(base, size) do
+    at = Integer.to_string(base, 16) |> String.downcase()
+
+    """
+    /dts-v1/;
+    /plugin/;
+
+    &fpga_full {
+    	firmware-name = "ehls.bit.bin";
+    	#address-cells = <2>;
+    	#size-cells = <2>;
+
+    	ehls_afi: afi {
+    		compatible = "xlnx,afi-fpga";
+    		config-afi = <14 0x800>;
+    		resets = <&zynqmp_reset 116>;
+    	};
+
+    	ehls_clk: clocking {
+    		compatible = "xlnx,fclk";
+    		clocks = <&zynqmp_clk 71>;
+    		assigned-clocks = <&zynqmp_clk 71>;
+    		assigned-clock-rates = <#{@sys_clk_hz}>;
+    	};
+
+    	ehls: ehls@#{at} {
+    		compatible = "generic-uio";
+    		reg = <0x0 0x#{at} 0x0 0x#{Integer.to_string(size, 16)}>;
+    	};
+    };
+    """
+  end
+
+  @doc false
+  # the block packages: config :elixir_hls, blocks:, else the dependencies that depend on elixir-hls, each after those it
+  # depends on
+  def blocks(project), do: project.config[:blocks] || derived_blocks()
+
+  defp derived_blocks do
+    tree = Mix.Project.deps_tree()
+    reaches? = fn reaches?, app -> Enum.any?(tree[app] || [], &(&1 == :elixir_hls or reaches?.(reaches?, &1))) end
+    order(Enum.sort(for {app, _} <- tree, app not in @not_ours, reaches?.(reaches?, app), do: app), tree, [])
+  end
+
+  defp order([], _tree, done), do: Enum.reverse(done)
+
+  defp order(todo, tree, done) do
+    {ready, rest} = Enum.split_with(todo, fn a -> Enum.all?(tree[a] || [], &(&1 not in todo)) end)
+    if ready == [], do: Enum.reverse(done) ++ todo, else: order(rest, tree, Enum.reverse(ready) ++ done)
+  end
+
+  # the files with `use EHLS` only: a Nerves application's others ask Mix for the target as they are compiled, which
+  # elixirc cannot answer
+  defp kernel_files(project) do
+    for f <- Path.wildcard(Path.join(project.root, "lib/**/*.ex")) |> Enum.sort(),
+        File.read!(f) =~ ~r/^\s*use EHLS\b/m,
+        do: Path.relative_to(f, project.root)
+  end
+end
