@@ -22,10 +22,12 @@ defmodule EHLS.KR260.Target do
   @priv "priv/ehls"
   @base 0xA0000000
   @sys_clk_hz 100_000_000
-  @not_ours ~w(elixir_hls ehls_nerves ehls_kr260)a
 
   @impl true
   def name, do: :kr260
+
+  @impl true
+  def backends, do: [device: EHLS.Device.Generic, soc: EHLS.SoC.LiteX, runtime: EHLS.Runtime.Nerves]
 
   @impl true
   def board_gpio, do: Path.join(@me, "board_gpio.json")
@@ -86,7 +88,7 @@ defmodule EHLS.KR260.Target do
   def steps(project) do
     ehls = EHLS.Project.dep_path(:elixir_hls)
     nerves = EHLS.Project.dep_path(:ehls_nerves)
-    pkgs = Enum.map(blocks(project), &EHLS.Project.dep_path/1)
+    pkgs = Enum.map(EHLS.Project.blocks(project), &EHLS.Project.dep_path/1)
     files = kernel_files(project)
     junk = [~r{/sim_[^/]*$}, ~r{elixirc\.log$}, ~r{__pycache__}, ~r{\.pyc$}]
 
@@ -98,7 +100,7 @@ defmodule EHLS.KR260.Target do
           ["lib/**/*.ex", "#{ehls}/lib/**/*", "#{ehls}/priv/**/*", "#{nerves}/lib/ehls/runtime/*.ex", board_gpio()] ++
             for(p <- pkgs, do: "#{p}/lib/**/*.ex"),
         exclude: junk,
-        values: {files, blocks(project)},
+        values: {files, EHLS.Project.blocks(project), EHLS.Backend.env(__MODULE__)},
         outputs: ["build/hw/kernels.json", "build/gen/hw_kernels.erl"],
         needs: [:circt_bin],
         run: fn -> kernels(project, files, pkgs) end
@@ -135,12 +137,7 @@ defmodule EHLS.KR260.Target do
       cd: project.root,
       env:
         EHLS.Machine.env(project) ++
-          [
-            {"EHLS_DEVICE", "generic"},
-            {"EHLS_SOC", "litex"},
-            {"EHLS_RUNTIME", "EHLS.Runtime.Nerves"},
-            {"EHLS_BOARD_GPIO", board_gpio()}
-          ]
+          EHLS.Backend.env(__MODULE__) ++ [{"EHLS_BOARD_GPIO", board_gpio()}]
     )
   end
 
@@ -236,24 +233,6 @@ defmodule EHLS.KR260.Target do
     	};
     };
     """
-  end
-
-  @doc false
-  # the block packages: config :elixir_hls, blocks:, else the dependencies that depend on elixir-hls, each after those it
-  # depends on
-  def blocks(project), do: project.config[:blocks] || derived_blocks()
-
-  defp derived_blocks do
-    tree = Mix.Project.deps_tree()
-    reaches? = fn reaches?, app -> Enum.any?(tree[app] || [], &(&1 == :elixir_hls or reaches?.(reaches?, &1))) end
-    order(Enum.sort(for {app, _} <- tree, app not in @not_ours, reaches?.(reaches?, app), do: app), tree, [])
-  end
-
-  defp order([], _tree, done), do: Enum.reverse(done)
-
-  defp order(todo, tree, done) do
-    {ready, rest} = Enum.split_with(todo, fn a -> Enum.all?(tree[a] || [], &(&1 not in todo)) end)
-    if ready == [], do: Enum.reverse(done) ++ todo, else: order(rest, tree, Enum.reverse(ready) ++ done)
   end
 
   # the files with `use EHLS` only: a Nerves application's others ask Mix for the target as they are compiled, which

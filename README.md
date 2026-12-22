@@ -25,7 +25,7 @@ defp deps, do: [..., {:ehls_kr260, github: "elixir-hls/ehls_kr260"}]
 
 ```elixir
 # config/config.exs
-config :elixir_hls, target: :kr260, soc: EHLS.SoC.LiteX, runtime: EHLS.Runtime.Nerves
+config :elixir_hls, target: :kr260
 ```
 
 ```elixir
