@@ -39,9 +39,10 @@ class NativeToAXI(LiteXModule):
     """Stands where hls_litex takes the DMA engines' ports (`get_port`, as LiteDRAM's crossbar): one to read and one to
     write, on the AXI slave `port`. Each word is a transaction of its own; all have the same ID, so data and responses
     come in the commands' order. The write port has `written`, a clock per response, by which an end knows its words
-    are in memory (hls_litex_blocks.SharedPort)."""
-    def __init__(self, port, writes=64):
-        self.port, self.writes, self.taken = port, writes, set()
+    are in memory (hls_litex_blocks.SharedPort). `reads`, `writes`: how many words may be on their
+    way (reads: 8 gave an end 128 MB/s on the board, 32 and more 242)."""
+    def __init__(self, port, writes=64, reads=32):
+        self.port, self.writes, self.reads, self.taken = port, writes, reads, set()
         self.error = CSRStatus(description="A transaction was refused (an address the port cannot reach), since the "
                                            "FPGA was loaded.")
         failed = (port.b.valid & port.b.ready & (port.b.resp != 0)) | (port.r.valid & port.r.ready & (port.r.resp != 0))
@@ -63,6 +64,7 @@ class NativeToAXI(LiteXModule):
             channel.cache.eq(0b0011),     # normal memory, not cached, bufferable
         ]
         if mode == "read":
+            native.reads = self.reads
             self.comb += [
                 native.rdata.valid.eq(port.r.valid),
                 native.rdata.data.eq(port.r.data),
