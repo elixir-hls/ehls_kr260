@@ -118,7 +118,7 @@ defmodule EHLS.KR260.Target do
         name: :overlay,
         doc: "#{@priv}: the bitstream, the device tree overlay, the address map",
         inputs: ["build/soc/csr.json", "build/soc/gateware/ehls.bit.bin", "build/hw/packages.json"],
-        values: {@base, @sys_clk_hz, overlay(@base, 0)},
+        values: {@base, @sys_clk_hz, overlay(@base, 0, 0)},
         outputs: for(f <- ~w(ehls.bit.bin ehls.dtbo ehls_map.etf), do: Path.join(@priv, f)),
         run: fn -> write_priv(project) end
       }
@@ -188,7 +188,7 @@ defmodule EHLS.KR260.Target do
       )
 
     dtso = Path.join(soc, "ehls.dtso")
-    File.write!(dtso, overlay(@base, map.size))
+    File.write!(dtso, overlay(@base, map.size, map.interrupt))
     dtbo = Path.join(priv, "ehls.dtbo")
     EHLS.Build.cmd!("dtc", ["-@", "-q", "-I", "dts", "-O", "dtb", "-o", dtbo, dtso])
     File.cp!(Path.join(soc, "gateware/ehls.bit.bin"), Path.join(priv, "ehls.bit.bin"))
@@ -198,9 +198,15 @@ defmodule EHLS.KR260.Target do
   @doc false
   # Linux loads the bitstream (firmware-name), then what its FSBL would have set for this design: the ports 32 bits wide
   # (4, 5: S_AXI_HP0_FPD, reading and writing; 14: M_AXI_HPM0_FPD), the PL's resets released, pl_clk0 at the SoC's
-  # clock; then the registers as a uio device
-  def overlay(base, size) do
+  # clock; then the registers as a uio device, with the circuits' interrupt (its number among the SoC's; nil: none)
+  def overlay(base, size, interrupt) do
     at = Integer.to_string(base, 16) |> String.downcase()
+    # pl_ps_irq0 and pl_ps_irq1, 8 lines each, are the GIC's shared interrupts 89 on and 104 on; 4: a high level
+    interrupts =
+      if interrupt do
+        spi = if interrupt < 8, do: 89 + interrupt, else: 104 + interrupt - 8
+        "\n\t\tinterrupt-parent = <&gic>;\n\t\tinterrupts = <0 #{spi} 4>;"
+      end
 
     """
     /dts-v1/;
@@ -226,7 +232,7 @@ defmodule EHLS.KR260.Target do
 
     	ehls: ehls@#{at} {
     		compatible = "generic-uio";
-    		reg = <0x0 0x#{at} 0x0 0x#{Integer.to_string(size, 16)}>;
+    		reg = <0x0 0x#{at} 0x0 0x#{Integer.to_string(size, 16)}>;#{interrupts}
     	};
     };
     """
