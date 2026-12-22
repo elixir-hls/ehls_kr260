@@ -10,11 +10,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.environ["ELIXIR_HLS"], "priv", "backend", "litex"))
 sys.path.insert(0, os.path.join(HERE, "..", "gateware"))
 
-from litedram.common import LiteDRAMNativePort
 from litex.soc.interconnect import axi
 from migen import Module, passive, run_simulation
 
-from hls_litex_blocks import CPUIn, CPUOut, SharedPort
+from hls_litex_blocks import CPUIn, CPUOut, SharedPort, end_port
 from hp0 import ADDRESS_WIDTH, DATA_WIDTH, NativeToAXI
 
 
@@ -28,6 +27,7 @@ class HP0:
     """The port's other side. `refuse`: addresses answered with an error."""
     def __init__(self, port, words, seed, latency=(20, 60), refuse=()):
         self.port, self.words, self.rand, self.latency, self.refuse = port, words, random.Random(seed), latency, refuse
+        self.most = 0     # reads on their way at once
 
     @passive
     def serve(self):
@@ -48,6 +48,7 @@ class HP0:
                 yield p.r.data.eq(self.words.get(reads[0][1], 0))
                 yield p.r.resp.eq(2 if reads[0][1] in self.refuse else 0)
                 yield p.r.last.eq(1)
+            self.most = max(self.most, len(reads))
             yield p.b.valid.eq(b)
             if b:
                 yield p.b.resp.eq(2 if writes[0][1] in self.refuse else 0)
@@ -77,7 +78,7 @@ def instances(n):
     ends = {}
     for mode, end in (("read", CPUIn), ("write", CPUOut)):
         shared = bridge.get_port(mode=mode, data_width=32)
-        ports = [LiteDRAMNativePort(mode, shared.address_width, 32) for _ in range(n)]
+        ports = [end_port(shared) for _ in range(n)]
         ends[mode] = [end(p) for p in ports]
         dut.submodules += [SharedPort(shared, ports)] + ends[mode]
     pairs = list(zip(ends["read"], ends["write"]))
@@ -123,7 +124,9 @@ def copies(what, bases, sizes, seed):
             check(f"{what}: instance {i}, {size} words from {base:#x}", ok and got == sent and
                   words[to + 4 * size] == 0xA5A5A5A5, (ok, got[:2]))
 
-    run_simulation(dut, [HP0(port, words, seed).serve()] + [one(i, b) for i, b in enumerate(bases)])
+    hp0 = HP0(port, words, seed)
+    run_simulation(dut, [hp0.serve()] + [one(i, b) for i, b in enumerate(bases)])
+    check(f"{what}: reads asked for ahead, to the bridge's limit at most", 16 < hp0.most <= bridge.reads, hp0.most)
 
 
 copies("one", [0x8_0760_0000], [[1, 2, 17, 300]], 1)
