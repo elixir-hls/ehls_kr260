@@ -196,8 +196,9 @@ defmodule EHLS.KR260.Target do
   end
 
   @doc false
-  # Linux loads the bitstream (firmware-name), then what its FSBL would have set for this design: HPM0 (port 14, FPD's
-  # M_AXI_HPM0) 32 bits wide, the PL's resets released, pl_clk0 at the SoC's clock; then the registers as a uio device
+  # Linux loads the bitstream (firmware-name), then what its FSBL would have set for this design: the ports 32 bits wide
+  # (4, 5: S_AXI_HP0_FPD, reading and writing; 14: M_AXI_HPM0_FPD), the PL's resets released, pl_clk0 at the SoC's
+  # clock; then the registers as a uio device
   def overlay(base, size) do
     at = Integer.to_string(base, 16) |> String.downcase()
 
@@ -212,7 +213,7 @@ defmodule EHLS.KR260.Target do
 
     	ehls_afi: afi {
     		compatible = "xlnx,afi-fpga";
-    		config-afi = <14 0x800>;
+    		config-afi = <4 2>, <5 2>, <14 0x800>;
     		resets = <&zynqmp_reset 116>;
     	};
 

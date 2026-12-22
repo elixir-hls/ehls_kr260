@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
 The SoC in the KR260's FPGA: LiteX's bus and registers behind the processor's AXI port HPM0, with the application's
-circuits (elixir-hls' priv/backend/litex/hls_litex.py). Linux runs on the processor; it loads the FPGA part only, so
-nothing of the processor's configuration here takes effect (the overlay sets the clock and the port's width).
+circuits (elixir-hls' priv/backend/litex/hls_litex.py), whose DMA engines reach the memory by the port HP0 (hp0.py).
+Linux runs on the processor; it loads the FPGA part only, so nothing of the processor's configuration here takes
+effect (the overlay sets the clock and the ports' widths).
 
 usage: soc.py HW_DIR OUT_DIR [--no-build]
   HW_DIR   build/hw of mix ehls.compile
@@ -13,13 +14,13 @@ import argparse
 import hashlib
 import os
 import sys
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.environ["ELIXIR_HLS"], "priv", "backend", "litex"))
 sys.path.insert(0, HERE)
 
 from migen import ClockDomain, ClockSignal, ResetSignal
-from litedram.common import LiteDRAMNativePort
 from litex.gen import LiteXModule
 from litex.soc.integration import export
 from litex.soc.integration.soc import SoCRegion
@@ -28,6 +29,7 @@ from litex_boards.platforms import xilinx_kr260
 
 import hls_litex
 import usp_litex
+from hp0 import NativeToAXI, add_hp0
 
 # the processor's port HPM0 in its address map: only this window reaches the FPGA through it
 HPM0 = (0xA0000000, 0x10000000)
@@ -57,17 +59,6 @@ class _CRG(LiteXModule):
         self.comb += [ClockSignal("sys").eq(ClockSignal("ps")), ResetSignal("sys").eq(ResetSignal("ps"))]
 
 
-class _NoMemory:
-    """Stands where hls_litex takes the ports of the DMA engines (soc.sdram.crossbar): there is no way from the FPGA to
-    the memory yet, so nobody answers them. An input still takes elements one by one from the CPU; ehls_nerves starts
-    no DMA, and stops a build with an output to the CPU."""
-    def __init__(self):
-        self.crossbar = self
-
-    def get_port(self, mode="both", data_width=32, **_):
-        return LiteDRAMNativePort(mode, address_width=30, data_width=data_width)
-
-
 class SoC(SoCCore):
     def __init__(self, sys_clk_freq, hw_dir, packages):
         platform = xilinx_kr260.Platform()
@@ -87,7 +78,9 @@ class SoC(SoCCore):
             "io_packages": SoCRegion(origin=base + csr_size, size=size - csr_size, cached=False),
             "io_csr": SoCRegion(origin=base, size=csr_size, cached=False),
         }
-        self.sdram = _NoMemory()
+        # the DMA engines of the CPU ends: hls_litex takes their ports from soc.sdram.crossbar
+        self.hp0 = NativeToAXI(add_hp0(self.cpu))
+        self.sdram = SimpleNamespace(crossbar=self.hp0)
         hls_litex.add_hls(self, hw_dir, packages, device=usp_litex)
 
 
