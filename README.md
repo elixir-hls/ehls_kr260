@@ -74,3 +74,4 @@ Add to the application's `.gitignore`: `/build/` and `/priv/ehls/`.
 Other pins by LiteX's names of the KR260's connectors, `"pmod1:0"` to `"pmod4:7"` among them (3.3 V).
 
 The circuits' clock is 100 MHz, the processor's `pl_clk0`. Their registers are at 0xA0000000, on the port M_AXI_HPM0_FPD.
+Their DMA engines reach the processor's memory by the port S_AXI_HP0_FPD (32 bits), past its caches.
