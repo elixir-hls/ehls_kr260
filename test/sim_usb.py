@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The bulk IN engine (gateware/kr260_usb.py) in simulation (Migen), no FPGA, on the bridge to S_AXI_HP0, against a model of the
-xHCI controller and of a device that sends a counter. usage: ELIXIR_HLS=<elixir-hls> test/sim_usb.py"""
+"""The bulk engines (gateware/kr260_usb.py) in simulation (Migen), no FPGA, on the bridge to S_AXI_HP0, against a model of the
+xHCI controller and of a device that sends a counter, or takes bytes. usage: ELIXIR_HLS=<elixir-hls> test/sim_usb.py [case...]"""
 import random
 import sys
 
 from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check
-from kr260_usb import BulkIn
+from kr260_usb import BulkIn, BulkOut
 from migen import Module, passive, run_simulation
 
 RINGS = [0x8_0000_1000, 0x8_0000_3000]      # the transfer ring's two segments
@@ -17,65 +17,92 @@ SEGMENT, EVENT_TRBS, SIZE = 6, 8, 4096      # short rings, to go round them (the
 class Controller:
     """Takes the TRBs from the ring once the doorbell has rung, writes the device's bytes into their buffers and an event for each.
     `lengths`: what each transfer brings, then full ones for ever; `codes`: a transfer's completion code when it is no success;
-    `strange`: an event of another type goes before that of these transfers."""
+    `strange`: an event of another type goes before that of these transfers. `up`: added to all addresses, for a second one."""
+    up = 0
+
     def __init__(self, words, lengths=(), codes={}, strange=(), pause=(0, 400), seed=1, full=512):
         self.words, self.rand, self.lengths, self.codes, self.strange, self.pause = words, random.Random(seed), list(lengths), codes, strange, pause
         self.sent, self.taken, self.halted, self.full = [], 0, False, full
-        for i, at in enumerate(RINGS):
-            other = RINGS[1 - i]
+        rings = [at + self.up for at in RINGS]
+        for i, at in enumerate(rings):
+            other = rings[1 - i]
             link = [other & 0xFFFFFFFF, other >> 32, 0, 6 << 10 | (2 if i else 0)]
             words.update({at + 16 * (SEGMENT - 1) + 4 * k: w for k, w in enumerate(link)})
             words.update({at + 16 * SEGMENT + 4 * k: 0xBAD for k in range(4)})
-        self.at, self.cycle, self.event, self.event_cycle, self.count = RINGS[0], 1, 0, 1, 0
+        self.at, self.cycle, self.event, self.event_cycle, self.count = rings[0], 1, 0, 1, 0
         self.life = object()     # another after a new start: what was going on ends, as Linux stops the endpoint
 
     def trb(self, at):
         return [self.words.get(at + 4 * k, 0) for k in range(4)]
 
     def post(self, status, control):
-        at = EVENTS + 16 * self.event
-        used = (self.words.get(INTERRUPTER + 0x18, 0) & ~0xF) | self.words.get(INTERRUPTER + 0x1C, 0) << 32
-        ahead = (self.event - ((used or EVENTS) - EVENTS) // 16) % EVENT_TRBS
+        events, interrupter = EVENTS + self.up, INTERRUPTER + self.up
+        at = events + 16 * self.event
+        used = (self.words.get(interrupter + 0x18, 0) & ~0xF) | self.words.get(interrupter + 0x1C, 0) << 32
+        ahead = (self.event - ((used or events) - events) // 16) % EVENT_TRBS
         assert ahead < EVENT_TRBS - 1, "the event ring is full: its dequeue pointer does not move"
         self.words.update({at: self.at & 0xFFFFFFFF, at + 4: self.at >> 32, at + 8: status, at + 12: control | self.event_cycle})
         self.event += 1
         if self.event == EVENT_TRBS:
             self.event, self.event_cycle = 0, 1 - self.event_cycle
 
+    def fits(self, asked):
+        return asked == SIZE
+
+    def transfer(self, buffer, asked):
+        n = self.lengths.pop(0) if self.lengths else self.full
+        data = [(self.count + k) & 0xFF for k in range(n)]
+        self.count += n
+        padded = data + [0xEE] * (SIZE - n)
+        self.words.update({buffer + k: int.from_bytes(bytes(padded[k:k + 4]), "little") for k in range(0, SIZE, 4)})
+        return n, data
+
     @passive
     def serve(self):
         while True:
-            while self.halted or self.words.get(DOORBELL) != 3:
+            while self.halted or self.words.get(DOORBELL + self.up) != 3:
                 yield
             low, high, status, control = self.trb(self.at)
             if control & 1 != self.cycle:
-                self.words[DOORBELL] = 0
+                self.words[DOORBELL + self.up] = 0
                 continue
             kind = control >> 10 & 63
             if kind == 6:
                 self.at, self.cycle = low | high << 32, self.cycle ^ (control >> 1 & 1)
                 continue
-            assert kind == 1 and control & 0x24 == 0x24 and status == SIZE | 1 << 22, (kind, hex(control), hex(status))
+            assert kind == 1 and control & 0x24 == 0x24 and status >> 22 == 1 and self.fits(status & 0x3FFFFF), (kind, hex(control), hex(status))
             buffer = low | high << 32
-            assert buffer == BUFFER + SIZE * (self.taken % self.buffers), hex(buffer)
+            assert buffer == BUFFER + self.up + SIZE * (self.taken % self.buffers), hex(buffer)
             life = self.life
             for _ in range(self.rand.randint(*self.pause)):
                 yield
             if self.life is not life:
                 continue
-            n = self.lengths.pop(0) if self.lengths else self.full
-            data = [(self.count + k) & 0xFF for k in range(n)]
-            self.count += n
-            padded = data + [0xEE] * (SIZE - n)
-            self.words.update({buffer + k: int.from_bytes(bytes(padded[k:k + 4]), "little") for k in range(0, SIZE, 4)})
+            n, data = self.transfer(buffer, status & 0x1FFFF)
             if self.taken in self.strange:
                 self.post(0, 34 << 10)
-            code = self.codes.get(self.taken, 1 if n == SIZE else 13)
-            self.post(code << 24 | (SIZE - n), 32 << 10)
+            code = self.codes.get(self.taken, 1 if n == status & 0x1FFFF else 13)
+            self.post(code << 24 | ((status & 0x1FFFF) - n), 32 << 10)
             self.halted = code not in (1, 13)
             self.sent += [] if self.halted else data
             self.taken += 1
             self.at += 16
+
+
+class OutController(Controller):
+    """The other way: takes the bytes of each transfer; `sizes`: how many each had."""
+    def __init__(self, words, **options):
+        Controller.__init__(self, words, **options)
+        self.sizes = []
+
+    def fits(self, asked):
+        return 0 < asked <= SIZE
+
+    def transfer(self, buffer, asked):
+        assert all(buffer + k in self.words for k in range(0, asked, 4)), "queued before its bytes were in memory"
+        data = b"".join(self.words.pop(buffer + k).to_bytes(4, "little") for k in range(0, asked, 4))
+        self.sizes.append(asked)
+        return asked, list(data[:asked])
 
 
 def bench(seed=1, buffers=3, **controller):
@@ -89,14 +116,15 @@ def bench(seed=1, buffers=3, **controller):
     return dut, usb, c, HP0(port, words, seed)
 
 
-def start(usb, buffers):
-    for name, v in (("transfer_ring", RINGS[0]), ("event_ring", EVENTS), ("buffer", BUFFER)):
+def start(usb, buffers, up=0):
+    for name, v in (("transfer_ring", RINGS[0] + up), ("event_ring", EVENTS + up), ("buffer", BUFFER + up)):
         yield getattr(usb, name).storage.eq(v & 0xFFFFFFFF)
         yield getattr(usb, name + "_high").storage.eq(v >> 32)
-    for name, v in (("doorbell", DOORBELL), ("interrupter", INTERRUPTER), ("doorbell_value", 3), ("interrupter_number", 1),
+    for name, v in (("doorbell", DOORBELL + up), ("interrupter", INTERRUPTER + up), ("doorbell_value", 3), ("interrupter_number", 1),
                     ("event_trbs", EVENT_TRBS), ("buffers", buffers), ("buffer_size", SIZE)):
         yield getattr(usb, name).storage.eq(v)
-    yield usb.taking.eq(1)
+    if hasattr(usb, "taking"):
+        yield usb.taking.eq(1)
     yield from write_run(usb, 1)
 
 
@@ -159,6 +187,14 @@ CASES = {
     "error": lambda: error(),
     "again": lambda: again(),
     "dropped": lambda: dropped(),
+    # out: round both rings several times, short transfers
+    "out": lambda: out("out, bytes now and then", 1500, [random.Random(11).choice([0, 0, 0, 1, 30, 700]) for _ in range(1500)]),
+    "out full": lambda: out("out, a byte a clock", 3 * SIZE + 5, [], pause=(0, 0), delay=6000, full_ones=3),
+    "out waits": lambda: out("out, a slow device: the pipeline waits", 3 * SIZE + 100, [], buffers=2, pause=(4000, 6000), full_ones=2),
+    "out single": lambda: out("out, single bytes far from each other", 12, [900] * 12, sizes=[1] * 12, pause=(0, 0)),
+    "out error": lambda: out_error(),
+    "out again": lambda: out_again(),
+    "both": lambda: both(),
 }
 
 
@@ -216,6 +252,139 @@ def dropped():
         check("the pipeline stopped: the transfers go on", (yield usb.transfers.status) > 5, (yield usb.transfers.status))
 
     run_simulation(dut, [hp0.serve(), c.serve(), go()])
+
+
+def out_bench(seed=1, buffers=3, delay=200, **controller):
+    port = axi.AXIInterface(data_width=DATA_WIDTH, address_width=ADDRESS_WIDTH, id_width=6)
+    dut = Module()
+    dut.submodules.bridge = bridge = NativeToAXI(port)
+    dut.submodules.usb = usb = BulkOut(bridge.get_port("read"), bridge.get_port("write"), bridge.get_port("write"), poll=8)
+    dut.comb += usb.delay.storage.eq(delay)
+    words = {}
+    c = OutController(words, seed=seed, **controller)
+    c.buffers = buffers
+    return dut, usb, c, HP0(port, words, seed)
+
+
+def give(usb, data, gaps=(), limit=60000):
+    """The bytes into the engine, `gaps` clocks before each; how many it took."""
+    n = 0
+    for x, gap in zip(data, list(gaps) + [0] * len(data)):
+        for _ in range(gap):
+            yield
+        yield usb.sink.valid.eq(1)
+        yield usb.sink.data.eq(x)
+        yield
+        while not (yield usb.sink.ready):
+            limit -= 1
+            if limit == 0:
+                yield usb.sink.valid.eq(0)
+                return n
+            yield
+        yield usb.sink.valid.eq(0)
+        n += 1
+    return n
+
+
+def until(condition, limit=60000):
+    for _ in range(limit):
+        if condition():
+            return
+        yield
+
+
+def bytes_of(n, seed=0):
+    return list(random.Random(seed).randbytes(n))
+
+
+def out(what, n, gaps, buffers=3, sizes=None, full_ones=0, seed=1, **controller):
+    dut, usb, c, hp0 = out_bench(seed, buffers, **controller)
+    data = bytes_of(n)
+
+    def go():
+        yield from start(usb, buffers)
+        yield from give(usb, data, gaps)
+        yield from until(lambda: len(c.sent) >= n)
+        for _ in range(500):
+            yield
+        check(f"{what}: {n} bytes, each once and in order", c.sent == data, (len(c.sent), c.sizes[:8]))
+        if sizes:
+            check("  in transfers of", c.sizes == sizes, c.sizes)
+        if full_ones:
+            check("  most of them in full buffers", c.sizes.count(SIZE) >= full_ones, c.sizes)
+        check("  counted", (yield usb.transfers.status) == len(c.sizes) and (yield usb.error.status) == 0)
+        yield from write_run(usb, 0)
+        check("  it stops", (yield from stopped(usb)))
+        for _ in range(300):
+            yield
+            assert not (yield hp0.port.ar.valid) and not (yield hp0.port.aw.valid) and not (yield hp0.port.w.valid)
+
+    run_simulation(dut, [hp0.serve(), c.serve(), go()])
+
+
+def out_error():
+    """A stall: the code stays until the stop, and the pipeline waits."""
+    dut, usb, c, hp0 = out_bench(12, codes={2: 6}, pause=(0, 0))
+
+    def go():
+        yield from start(usb, 3)
+        yield from give(usb, bytes_of(10), [1000] * 10, limit=5000)
+        check("out, a stall: what went before, then its code", len(c.sent) == 2 and (yield usb.error.status) == 6, len(c.sent))
+        check("  running until it is stopped, and takes nothing", (yield usb.run.rd_data) == 1 and not (yield usb.sink.ready))
+        yield from write_run(usb, 0)
+        check("  and stopped", (yield from stopped(usb)))
+
+    run_simulation(dut, [hp0.serve(), c.serve(), go()])
+
+
+def out_again():
+    """Stopped with bytes in a buffer and transfers on their way, then a new start: none of the old ones."""
+    dut, usb, c, hp0 = out_bench(13, pause=(3000, 3000))
+    data = bytes_of(1000, 5)
+
+    def go():
+        yield from start(usb, 3)
+        yield from give(usb, bytes_of(SIZE + 333))
+        yield from write_run(usb, 0)
+        check("out, stopped with a transfer on its way and a buffer begun", (yield from stopped(usb)))
+        c.words.clear()
+        c.__init__(c.words, seed=14)
+        yield from start(usb, 3)
+        yield from give(usb, data)
+        yield from until(lambda: len(c.sent) >= len(data))
+        check("  started again: only the new bytes", c.sent == data, len(c.sent))
+
+    run_simulation(dut, [hp0.serve(), c.serve(), go()])
+
+
+def both():
+    """In and out at once on one port to the memory, what comes in goes out."""
+    port = axi.AXIInterface(data_width=DATA_WIDTH, address_width=ADDRESS_WIDTH, id_width=6)
+    dut = Module()
+    dut.submodules.bridge = bridge = NativeToAXI(port)
+    dut.submodules.i = i = BulkIn(bridge.get_port("read"), bridge.get_port("write"), poll=8)
+    dut.submodules.o = o = BulkOut(bridge.get_port("read"), bridge.get_port("write"), bridge.get_port("write"), poll=8)
+    dut.comb += [i.source.connect(o.sink), o.delay.storage.eq(100)]
+    words = {}
+
+    class Second(OutController):
+        up = 0x10_0000
+
+    c, d = Controller(words, seed=20, full=512), Second(words, seed=21)
+    c.buffers = d.buffers = 3
+    n = 8000
+
+    def go():
+        yield from start(o, 3, Second.up)
+        yield from start(i, 3)
+        yield from until(lambda: len(d.sent) >= n)
+        check(f"in and out at once: {n} bytes round", d.sent[:n] == [k & 0xFF for k in range(n)], (len(c.sent), len(d.sent), d.sizes[:6]))
+        for usb in (i, o):
+            yield from write_run(usb, 0)
+        for usb in (i, o):
+            check("  stopped", (yield from stopped(usb)))
+
+    run_simulation(dut, [HP0(port, words, 22).serve(), c.serve(), d.serve(), go()])
 
 
 for name in sys.argv[1:] or CASES:
