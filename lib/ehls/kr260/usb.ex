@@ -61,7 +61,8 @@ defmodule EHLS.KR260.USB do
   Starts the stream of a device's bulk IN endpoint (`0x81`: IN 1). Options: `interface:` (0), `buffers:` (16) and
   `buffer_size:` (16384, a power of two from 4096 to 65536), which are what gathers while the pipeline takes nothing;
   `prepare:`, a function called when the endpoint is taken, just before the first transfer: for a device that sends all the
-  time, whose own buffer would have overflowed since it was emptied any earlier.
+  time, whose own buffer would have overflowed since it was emptied any earlier. It gives `:ok`, or `{:error, _}`, which is
+  then what `start/3` gives.
 
   `{:error, :ebusy}` when the endpoint, its interface or the circuit is in use, `{:error, :enoent}` without `/dev/ehls_usb`.
   """
@@ -72,18 +73,30 @@ defmodule EHLS.KR260.USB do
 
     with {:ok, stream, at} <-
            Regs.usb_take(dev.bus, dev.device, opts[:interface], endpoint, buffers, opts[:buffer_size], reg(:run)) do
-      # (usb_take has written 0 to run and seen it stopped)
-      for name <- ~w(transfer_ring event_ring buffer)a do
-        write(name, at[name])
-        write(:"#{name}_high", Bitwise.bsr(at[name], 32))
-      end
+      # whatever goes wrong from here on, the endpoint goes back
+      try do
+        for name <- ~w(transfer_ring event_ring buffer)a do
+          write(name, at[name])
+          write(:"#{name}_high", Bitwise.bsr(at[name], 32))
+        end
 
-      for name <- ~w(doorbell interrupter doorbell_value interrupter_number event_trbs)a, do: write(name, at[name])
-      write(:buffers, buffers)
-      write(:buffer_size, opts[:buffer_size])
-      opts[:prepare].()
-      write(:run, 1)
-      {:ok, stream}
+        for name <- ~w(doorbell interrupter doorbell_value interrupter_number event_trbs)a, do: write(name, at[name])
+        write(:buffers, buffers)
+        write(:buffer_size, opts[:buffer_size])
+
+        with :ok <- opts[:prepare].(),
+             :ok <- Regs.usb_run(stream) do
+          {:ok, stream}
+        else
+          {:error, _} = error ->
+            stop(stream)
+            error
+        end
+      catch
+        kind, reason ->
+          stop(stream)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
     end
   end
 
@@ -91,13 +104,14 @@ defmodule EHLS.KR260.USB do
   defdelegate stop(stream), to: Regs, as: :usb_give_back
 
   @doc """
-  The stream now: `transfers` handed on since its start, and `error`, the controller's completion code (xHCI) of the transfer
-  that ended it, or `nil`: 4 for one the device did not answer, 6 for a stall, 26 for a device that was taken away. After an
-  error, `stop/1` and `start/3`.
+  The stream now: whether it is `running`, the `transfers` handed on since its start, and `error`, the controller's
+  completion code (xHCI) of the transfer that ended it, or `nil`: 4 for one the device did not answer, 6 for a stall. A
+  device taken away ends it without an error. When it has ended, `stop/1` and `start/3`.
   """
   def status do
     error = Regs.reg_read(reg(:error))
-    %{transfers: Regs.reg_read(reg(:transfers)), error: if(error != 0, do: error)}
+    running = Regs.reg_read(reg(:run)) == 1
+    %{running: running, transfers: Regs.reg_read(reg(:transfers)), error: if(error != 0, do: error)}
   end
 
   defp write(name, value), do: Regs.reg_write(reg(name), Bitwise.band(value, 0xFFFFFFFF))
