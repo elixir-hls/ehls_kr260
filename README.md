@@ -73,5 +73,18 @@ Add to the application's `.gitignore`: `/build/` and `/priv/ehls/`.
 
 Other pins by LiteX's names of the KR260's connectors, `"pmod1:0"` to `"pmod4:7"` among them (3.3 V).
 
+### USB
+
+A device on the board's own USB ports can stream into a circuit: `usb_bulk_in()` of the block package `EHLS.KR260.USB` is a
+bulk IN endpoint's bytes. Linux sets up the port and the device, the CPU does its control transfers (`EHLS.Nerves.USB`), and
+the circuit queues the bulk transfers itself, so the stream does not depend on what the CPU does. While the pipeline is full
+the device waits. It needs `/dev/ehls_usb` in the kernel (branch `usb-sideband` of
+[nerves_system_kr260](https://github.com/elixir-hls/nerves_system_kr260)). The module's documentation has an example.
+
 The circuits' clock is 100 MHz, the processor's `pl_clk0`. Their registers are at 0xA0000000, on the port M_AXI_HPM0_FPD.
 Their DMA engines reach the processor's memory by the port S_AXI_HP0_FPD (32 bits), past its caches.
+
+## Tests
+
+The gateware in simulation, with the Python `mix ehls.setup` made and `ELIXIR_HLS=<directory of elixir-hls>`: `test/sim_hp0.py`
+(the port to the memory), `test/sim_usb.py` (the USB engine against a model of the controller).
