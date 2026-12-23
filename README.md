@@ -75,10 +75,11 @@ Other pins by LiteX's names of the KR260's connectors, `"pmod1:0"` to `"pmod4:7"
 
 ### USB
 
-A device on the board's own USB ports can stream into a circuit: `usb_bulk_in()` of the block package `EHLS.KR260.USB` is a
-bulk IN endpoint's bytes. Linux sets up the port and the device, the CPU does its control transfers (`EHLS.Nerves.USB`), and
-the circuit queues the bulk transfers itself, so the stream does not depend on what the CPU does. While the pipeline is full
-the device waits. It needs `/dev/ehls_usb` in the kernel (branch `usb-sideband` of
+A device on the board's own USB ports can stream into a circuit, and take a circuit's bytes: `usb_bulk_in()` and
+`usb_bulk_out()` of the block package `EHLS.KR260.USB` are a bulk IN and a bulk OUT endpoint. Linux sets up the port and the
+device, the CPU does its control transfers (`EHLS.Nerves.USB`), and the circuit queues the bulk transfers itself, so the
+streams do not depend on what the CPU does. While the pipeline is full the device waits, and the pipeline while the device
+takes nothing. It needs `/dev/ehls_usb` in the kernel (branch `usb-sideband` of
 [nerves_system_kr260](https://github.com/elixir-hls/nerves_system_kr260)). The module's documentation has an example.
 
 The circuits' clock is 100 MHz, the processor's `pl_clk0`. Their registers are at 0xA0000000, on the port M_AXI_HPM0_FPD.
