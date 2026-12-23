@@ -2,10 +2,11 @@
 the DMA engines of the CPU ends (hls_litex) see of it, LiteDRAM's native ports.
 
 The port does not look into the processor's caches: the software cleans and invalidates them (ehls_nerves)."""
-from migen import Cat, ClockSignal, Constant, If, Signal
+from migen import Array, Cat, ClockSignal, Constant, If, Signal, bits_for
+from migen.genlib.roundrobin import SP_CE, RoundRobin
 from litedram.common import LiteDRAMNativePort
 from litex.gen import LiteXModule
-from litex.soc.interconnect import axi
+from litex.soc.interconnect import axi, stream
 from litex.soc.interconnect.csr import CSRStatus
 
 DATA_WIDTH = 32       # the overlay sets the same (EHLS.KR260.Target)
@@ -62,54 +63,94 @@ class ReadBursts(LiteXModule):
 
 
 class NativeToAXI(LiteXModule):
-    """Stands where hls_litex takes the DMA engines' ports (`get_port`, as LiteDRAM's crossbar): one to read and one to
-    write, on the AXI slave `port`. All transactions have the same ID, so data and responses
-    come in the commands' order. A word written is a transaction of its own; words read in a row are joined (ReadBursts). The write port has `written`, a clock per response, by which an end knows its words
-    are in memory (hls_litex_blocks.SharedPort). `reads`, `writes`: how many words may be on their way."""
+    """Stands where hls_litex takes the DMA engines' ports (`get_port`, as LiteDRAM's crossbar), on the AXI slave `port`: as
+    many to read and to write as are asked for, taking turns by the transaction, each with an ID of its own. The data and
+    the responses of one come in its commands' order. A word written is a transaction of its own; words read in a row are
+    joined (ReadBursts). A port to write has `written`, a clock per response, by which its user knows its words
+    are in memory (hls_litex_blocks.SharedPort). `reads`, `writes`: how many words of one port may be on their way."""
     def __init__(self, port, writes=64, reads=64, burst=16):
-        self.port, self.writes, self.reads, self.burst, self.taken = port, writes, reads, burst, set()
+        self.port, self.writes, self.reads, self.burst = port, writes, reads, burst
+        self.natives = {"read": [], "write": []}
         self.error = CSRStatus(description="A transaction was refused (an address the port cannot reach), since the "
                                            "FPGA was loaded.")
         failed = (port.b.valid & port.b.ready & (port.b.resp != 0)) | (port.r.valid & port.r.ready & (port.r.resp != 0))
         self.sync += If(failed, self.error.status.eq(1))
 
     def get_port(self, mode, data_width=DATA_WIDTH, **_):
-        assert mode in ("read", "write") and mode not in self.taken and data_width == self.port.data_width
-        self.taken.add(mode)
-        port = self.port
+        assert mode in self.natives and data_width == self.port.data_width and not self.finalized
         bytes_log2 = (data_width // 8 - 1).bit_length()
-        native = LiteDRAMNativePort(mode, port.address_width - bytes_log2, data_width)
-        channel = port.ar if mode == "read" else port.aw
+        native = LiteDRAMNativePort(mode, self.port.address_width - bytes_log2, data_width)
         if mode == "read":
-            native.burst = self.burst
-            self.bursts = cmd = ReadBursts(native.cmd, self.burst, 4096 >> bytes_log2)
-            self.comb += channel.len.eq(cmd.len)
-        else:
-            cmd = native.cmd
-        self.comb += [
-            channel.valid.eq(cmd.valid),
-            cmd.ready.eq(channel.ready),
-            channel.addr.eq(Cat(Constant(0, bytes_log2), cmd.addr)),
-            channel.size.eq(bytes_log2),
-            channel.burst.eq(0b01),       # INCR
-            channel.cache.eq(0b0011),     # normal memory, not cached, bufferable
-        ]
-        if mode == "read":
-            native.reads = self.reads
-            self.comb += [
-                native.rdata.valid.eq(port.r.valid),
-                native.rdata.data.eq(port.r.data),
-                port.r.ready.eq(native.rdata.ready),
-            ]
+            native.burst, native.reads = self.burst, self.reads
         else:
             native.written, native.writes = Signal(), self.writes
-            self.comb += [
-                port.w.valid.eq(native.wdata.valid),
-                port.w.data.eq(native.wdata.data),
-                port.w.strb.eq(native.wdata.we),
-                port.w.last.eq(1),
-                native.wdata.ready.eq(port.w.ready),
-                port.b.ready.eq(1),
-                native.written.eq(port.b.valid),
-            ]
+        self.natives[mode].append(native)
+        assert len(self.natives[mode]) <= 2**len(self.port.ar.id)
         return native
+
+    def do_finalize(self):
+        port, bytes_log2 = self.port, (self.port.data_width // 8 - 1).bit_length()
+        reads, writes = self.natives["read"], self.natives["write"]
+        for channel in ([port.ar] if reads else []) + ([port.aw] if writes else []):
+            self.comb += [
+                channel.size.eq(bytes_log2),
+                channel.burst.eq(0b01),       # INCR
+                channel.cache.eq(0b0011),     # normal memory, not cached, bufferable
+            ]
+        if reads:
+            self.bursts = [ReadBursts(n.cmd, self.burst, 4096 >> bytes_log2) for n in reads]
+            self.submodules += self.bursts
+            turn = self._turns(port.ar, self.bursts)
+            self.comb += [
+                port.ar.len.eq(Array(b.len for b in self.bursts)[turn]),
+                port.r.ready.eq(Array(n.rdata.ready for n in reads)[port.r.id] if len(reads) > 1 else reads[0].rdata.ready),
+            ]
+            for i, n in enumerate(reads):
+                self.comb += [n.rdata.valid.eq(port.r.valid & self._own(port.r, i, reads)), n.rdata.data.eq(port.r.data)]
+        if writes:
+            self.comb += [port.w.last.eq(1), port.b.ready.eq(1)]
+            for i, n in enumerate(writes):
+                self.comb += n.written.eq(port.b.valid & self._own(port.b, i, writes))
+            if len(writes) == 1:
+                self._turns(port.aw, [writes[0].cmd])
+                turn, known = 0, 1
+            else:
+                # the data goes in the order of the addresses: whose they were
+                self.owners = owners = stream.SyncFIFO([("id", bits_for(len(writes) - 1))], self.writes)
+                taken = port.aw.valid & port.aw.ready
+                turn = self._turns(port.aw, [n.cmd for n in writes], room=owners.sink.ready)
+                self.comb += [owners.sink.valid.eq(taken), owners.sink.id.eq(turn),
+                              owners.source.ready.eq(port.w.valid & port.w.ready)]
+                turn, known = owners.source.id, owners.source.valid
+            data = [n.wdata for n in writes]
+            self.comb += [
+                port.w.valid.eq(known & Array(d.valid for d in data)[turn]),
+                port.w.data.eq(Array(d.data for d in data)[turn]),
+                port.w.strb.eq(Array(d.we for d in data)[turn]),
+            ]
+            for i, d in enumerate(data):
+                self.comb += d.ready.eq(port.w.ready & known & (turn == i))
+
+    @staticmethod
+    def _own(channel, i, natives):
+        return channel.id == i if len(natives) > 1 else 1
+
+    def _turns(self, channel, asking, room=1):
+        """The addresses of `asking` (valid, ready, addr) on `channel`, one after the other; whose turn it is. An address
+        offered stays until it is taken."""
+        shift = (self.port.data_width // 8 - 1).bit_length()
+        if len(asking) == 1:
+            turn = 0
+        else:
+            rr = RoundRobin(len(asking), SP_CE)
+            self.submodules += rr
+            turn = rr.grant
+            self.comb += [rr.request.eq(Cat(*[a.valid for a in asking])), rr.ce.eq(~channel.valid | channel.ready)]
+        self.comb += [
+            channel.valid.eq(Array(a.valid for a in asking)[turn] & room),
+            channel.addr.eq(Cat(Constant(0, shift), Array(a.addr for a in asking)[turn])),
+            channel.id.eq(turn),
+        ]
+        for i, a in enumerate(asking):
+            self.comb += a.ready.eq(channel.ready & room & (turn == i))
+        return turn
