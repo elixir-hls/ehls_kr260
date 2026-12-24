@@ -83,7 +83,8 @@ takes nothing. It needs `/dev/ehls_usb` in the kernel (branch `usb-sideband` of
 [nerves_system_kr260](https://github.com/elixir-hls/nerves_system_kr260)). The module's documentation has an example.
 
 The circuits' clock is 100 MHz, the processor's `pl_clk0`. Their registers are at 0xA0000000, on the port M_AXI_HPM0_FPD.
-Their DMA engines reach the processor's memory by the port S_AXI_HP0_FPD (32 bits), past its caches.
+Their DMA engines reach the processor's memory by the port S_AXI_HP0_FPD (32 bits, 400 MB/s), and what they read by its name (`EHLS.Storage`)
+comes by S_AXI_HP1_FPD (128 bits, 1600 MB/s), both past its caches.
 
 ## Tests
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 The SoC in the KR260's FPGA: LiteX's bus and registers behind the processor's AXI port HPM0, with the application's
-circuits (elixir-hls' priv/backend/litex/hls_litex.py), whose DMA engines reach the memory by the port HP0 (hp0.py).
+circuits (elixir-hls' priv/backend/litex/hls_litex.py), whose DMA engines reach the memory by the ports HP0 and HP1 (hp0.py).
 Linux runs on the processor; it loads the FPGA part only, so nothing of the processor's configuration here takes
 effect (the overlay sets the clock and the ports' widths).
 
@@ -29,7 +29,7 @@ from litex_boards.platforms import xilinx_kr260
 
 import hls_litex
 import usp_litex
-from hp0 import NativeToAXI, add_hp0
+from hp0 import DATA_WIDTH, STORAGE_WIDTH, NativeToAXI, add_hp
 
 # the processor's port HPM0 in its address map: only this window reaches the FPGA through it
 HPM0 = (0xA0000000, 0x10000000)
@@ -79,8 +79,10 @@ class SoC(SoCCore):
             "io_csr": SoCRegion(origin=base, size=csr_size, cached=False),
         }
         # the DMA engines of the CPU ends: hls_litex takes their ports from soc.sdram.crossbar
-        self.hp0 = NativeToAXI(add_hp0(self.cpu))
-        self.sdram = SimpleNamespace(crossbar=self.hp0)
+        self.hp0 = NativeToAXI(add_hp(self.cpu, 0, DATA_WIDTH))
+        # and those of what the circuits read by its name (EHLS.Storage) from soc.sdram.storage
+        self.hp1 = NativeToAXI(add_hp(self.cpu, 1, STORAGE_WIDTH))
+        self.sdram = SimpleNamespace(crossbar=self.hp0, storage=self.hp1)
         hls_litex.add_hls(self, hw_dir, packages, device=usp_litex)
 
 
