@@ -76,7 +76,7 @@ class HP0:
                 assert offered is None, "an address withdrawn"
             if (yield p.aw.valid) and (yield p.aw.ready):
                 address, n = yield from request(p.aw)
-                assert n == 1
+                assert n == 1 and (yield p.aw.cache) == 0b0010
                 addresses.append((address, (yield p.aw.id)))
             if (yield p.w.valid) and (yield p.w.ready):
                 assert (yield p.w.last)

@@ -54,7 +54,7 @@ def design_id(hw_dir, packages):
 
 
 class _CRG(LiteXModule):
-    """sys: the processor's pl_clk0 and its reset; fast: its pl_clk1, twice as fast, for the memory's port HP1 (the overlay sets the rates).
+    """sys: the processor's pl_clk0 and its reset; fast: its pl_clk1, twice as fast, for the memory's ports HP1 and HP3 (the overlay sets the rates).
     Between them only FIFOs of two clocks (hp0.DoubledPort)."""
     def __init__(self, cpu, sys_clk_freq):
         self.cd_sys = ClockDomain()
@@ -87,9 +87,11 @@ class SoC(SoCCore):
         }
         # the DMA engines of the CPU ends: hls_litex takes their ports from soc.sdram.crossbar
         self.hp0 = NativeToAXI(add_hp(self.cpu, 0, DATA_WIDTH))
-        # and those of what the circuits read by its name (EHLS.Storage) from soc.sdram.storage
+        # and those of what the circuits read by its name (EHLS.Storage) from soc.sdram.storage, two in turn. (HP2 shares its way to the memory
+        # with the processor and HP1)
         self.hp1 = DoubledPort(add_hp(self.cpu, 1, STORAGE_WIDTH, "fast"))
-        self.sdram = SimpleNamespace(crossbar=self.hp0, storage=self.hp1)
+        self.hp3 = DoubledPort(add_hp(self.cpu, 3, STORAGE_WIDTH, "fast"))
+        self.sdram = SimpleNamespace(crossbar=self.hp0, storage=[self.hp1, self.hp3])
         hls_litex.add_hls(self, hw_dir, packages, device=usp_litex)
 
 
