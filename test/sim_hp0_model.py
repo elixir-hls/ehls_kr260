@@ -79,13 +79,16 @@ class HP0:
                 assert n == 1
                 addresses.append((address, (yield p.aw.id)))
             if (yield p.w.valid) and (yield p.w.ready):
-                assert (yield p.w.last) and (yield p.w.strb) == 0xF
-                data.append((yield p.w.data))
+                assert (yield p.w.last)
+                data.append(((yield p.w.data), (yield p.w.strb)))
             if r and (yield p.r.ready):
                 reads.pop(0)
             if b and (yield p.b.ready):
-                _, address, word, _ = writes.pop(0)
-                self.words[address] = word
+                _, address, (word, strobes), _ = writes.pop(0)
+                for w in range(self.bytes // 4):
+                    bits = sum(0xFF << 8 * b for b in range(4) if strobes >> 4 * w + b & 1)
+                    if bits:
+                        self.words[address + 4 * w] = self.words.get(address + 4 * w, 0) & ~bits | word >> 32 * w & bits
             while addresses and data:
                 address, whose = addresses.pop(0)
                 writes.append((t + rand.randint(*self.latency), address, data.pop(0), whose))

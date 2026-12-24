@@ -3,6 +3,8 @@
 no FPGA, against a model of the port (sim_hp0_model.py): pages below and above 4 GB, two readers at the same time, sharing the port as
 in hls_litex, beside a CPU end on a port of its own; then all three on one port of 32 bits.
 usage: ELIXIR_HLS=<elixir-hls> test/sim_storage.py   (with the Python of `mix ehls.setup`)"""
+from multiprocessing import Pool
+
 from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check
 from hp0 import STORAGE_WIDTH
 from hls_litex_blocks import CPUIn, SharedPort, StorageRead, end_port
@@ -94,12 +96,25 @@ def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
     return clocks[0]
 
 
-for width in (STORAGE_WIDTH, DATA_WIDTH):
-    print(f"-- the readers' port {width} bits")
-    bench((20, 60), 1000, 0.7, True, width)
-    # the PS's: 16 reads on their way, an answer after 27 clocks; a word a clock of the port, for the two and at 32 bits the CPU end
-    clocks = bench((27, 27), 16, 1, False, width)
-    size = width // 32
-    words = 2 * 4 * (40 + 6 + 2 + 300) / size + (500 if size == 1 else 0)
-    check("the port kept busy", words / clocks > 0.8, f"{words / clocks:.2f} words a clock")
-print("OK")
+def case(c):
+    try:
+        run(*c)
+    except SystemExit:      # (check's: a pool waits for ever for a process that ends)
+        raise RuntimeError("a check failed") from None
+
+
+def run(width, steady):
+    if not steady:
+        bench((20, 60), 1000, 0.7, True, width)
+    else:
+        # the PS's: 16 reads on their way, an answer after 27 clocks; a word a clock of the port, for the two and at 32 bits the CPU end
+        clocks = bench((27, 27), 16, 1, False, width)
+        size = width // 32
+        words = 2 * 4 * (40 + 6 + 2 + 300) / size + (500 if size == 1 else 0)
+        check(f"the readers' port, {width} bits, kept busy", words / clocks > 0.8, f"{words / clocks:.2f} words a clock")
+
+
+if __name__ == "__main__":
+    with Pool(4) as pool:
+        pool.map(case, [(width, steady) for width in (STORAGE_WIDTH, DATA_WIDTH) for steady in (False, True)], chunksize=1)
+    print("OK")
