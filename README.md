@@ -88,5 +88,5 @@ comes by S_AXI_HP1_FPD (128 bits, 1600 MB/s), both past its caches.
 
 ## Tests
 
-The gateware in simulation, with the Python `mix ehls.setup` made and `ELIXIR_HLS=<directory of elixir-hls>`: `test/sim_hp0.py`, `test/sim_storage.py`
+The gateware in simulation, with the Python `mix ehls.setup` made and `ELIXIR_HLS=<directory of elixir-hls>`: `test/sim_hp0.py`, `test/sim_storage.py`, `test/sim_storage_write.py`
 (the port to the memory), `test/sim_usb.py` (the USB engine against a model of the controller).
