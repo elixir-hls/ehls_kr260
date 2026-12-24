@@ -1,6 +1,6 @@
 """The ways from the FPGA to the processor's memory, ports of the PS, and what the DMA engines (hls_litex) see of them,
 LiteDRAM's native ports: S_AXI_HP0_FPD, 32 bits wide, for the CPU ends, and S_AXI_HP1_FPD, 128 bits wide at twice the circuits'
-clock, for what the circuits read and write by its name: to them a port of 256 bits.
+clock, for what the circuits read and write by its name: to them a port of 256 bits. S_AXI_HP3_FPD is a second one of these, to read.
 
 The ports do not look into the processor's caches: the software cleans and invalidates them (ehls_nerves)."""
 from migen import Array, Cat, ClockDomainsRenamer, ClockSignal, Constant, If, Mux, Signal, bits_for
@@ -11,7 +11,7 @@ from litex.soc.interconnect import axi, stream
 from litex.soc.interconnect.csr import CSRStatus
 
 DATA_WIDTH = 32       # the CPU ends' port, S_AXI_HP0_FPD; the overlay sets the same (EHLS.KR260.Target)
-STORAGE_WIDTH = 128   # that of the data by its name, S_AXI_HP1_FPD; as well. Its clock is `fast` (soc.py), twice the circuits'
+STORAGE_WIDTH = 128   # those of the data by its name, S_AXI_HP1_FPD and S_AXI_HP3_FPD; as well. Its clock is `fast` (soc.py), twice the circuits'
 ADDRESS_WIDTH = 49
 
 
@@ -99,7 +99,8 @@ class NativeToAXI(LiteXModule):
             self.comb += [
                 channel.size.eq(bytes_log2),
                 channel.burst.eq(0b01),       # INCR
-                channel.cache.eq(0b0011),     # normal memory, not cached, bufferable
+                # normal memory, not cached; a write answered by the memory itself, not from a buffer on the way: another port may read it then
+                channel.cache.eq(0b0011 if channel is port.ar else 0b0010),
             ]
         if reads:
             self.bursts = [ReadBursts(n.cmd, self.burst, 4096 >> bytes_log2) for n in reads]
