@@ -57,7 +57,8 @@ class _CRG(LiteXModule):
     """sys: the processor's pl_clk0 and its reset; fast: its pl_clk1, twice as fast, for the memory's port HP1 (the overlay sets the rates).
     Between them only FIFOs of two clocks (hp0.DoubledPort)."""
     def __init__(self, cpu, platform, sys_clk_freq):
-        self.cd_sys, self.cd_fast = ClockDomain(), ClockDomain()
+        self.cd_sys = ClockDomain()
+        self.cd_fast = ClockDomain()
         cpu.config.update({"PSU__FPGA_PL1_ENABLE": 1, "PSU__CRL_APB__PL1_REF_CTRL__FREQMHZ": 2 * sys_clk_freq / 1e6})
         cpu.cpu_params["o_pl_clk1"] = ClockSignal("fast")
         self.comb += [ClockSignal("sys").eq(ClockSignal("ps")), ResetSignal("sys").eq(ResetSignal("ps"))]
