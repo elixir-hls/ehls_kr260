@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.environ["ELIXIR_HLS"], "priv", "backend", "li
 sys.path.insert(0, HERE)
 
 from migen import ClockDomain, ClockSignal, ResetSignal
+from migen.genlib.resetsync import AsyncResetSynchronizer
 from litex.gen import LiteXModule
 from litex.soc.integration import export
 from litex.soc.integration.soc import SoCRegion
@@ -29,7 +30,7 @@ from litex_boards.platforms import xilinx_kr260
 
 import hls_litex
 import usp_litex
-from hp0 import DATA_WIDTH, STORAGE_WIDTH, NativeToAXI, add_hp
+from hp0 import DATA_WIDTH, STORAGE_WIDTH, DoubledPort, NativeToAXI, add_hp
 
 # the processor's port HPM0 in its address map: only this window reaches the FPGA through it
 HPM0 = (0xA0000000, 0x10000000)
@@ -53,20 +54,27 @@ def design_id(hw_dir, packages):
 
 
 class _CRG(LiteXModule):
-    """sys: the processor's pl_clk0 and its reset (the overlay sets the rate)."""
-    def __init__(self):
-        self.cd_sys = ClockDomain()
+    """sys: the processor's pl_clk0 and its reset; fast: its pl_clk1, twice as fast, for the memory's port HP1 (the overlay sets the rates).
+    Between them only FIFOs of two clocks (hp0.DoubledPort)."""
+    def __init__(self, cpu, platform, sys_clk_freq):
+        self.cd_sys, self.cd_fast = ClockDomain(), ClockDomain()
+        cpu.config.update({"PSU__FPGA_PL1_ENABLE": 1, "PSU__CRL_APB__PL1_REF_CTRL__FREQMHZ": 2 * sys_clk_freq / 1e6})
+        cpu.cpu_params["o_pl_clk1"] = ClockSignal("fast")
         self.comb += [ClockSignal("sys").eq(ClockSignal("ps")), ResetSignal("sys").eq(ResetSignal("ps"))]
+        self.specials += AsyncResetSynchronizer(self.cd_fast, ResetSignal("ps"))
+        # what goes from one to the other arrives within a clock of `fast`, whenever that is (the FIFOs' pointers change a bit at a time)
+        for a, b in (("0", "1"), ("1", "0")):
+            platform.add_platform_command(f"set_max_delay -datapath_only -from [get_clocks clk_pl_{a}] -to [get_clocks clk_pl_{b}] {5e8 / sys_clk_freq:.3f}")
 
 
 class SoC(SoCCore):
     def __init__(self, sys_clk_freq, hw_dir, packages):
         platform = xilinx_kr260.Platform()
-        self.crg = _CRG()
         SoCCore.__init__(self, platform, sys_clk_freq, cpu_type="zynqmp", integrated_sram_size=0, with_uart=False,
                          ident=f"Elixir HLS on KR260 {design_id(hw_dir, packages)}",
                          ident_version=False)
         self.cpu.config.update(platform.psu_config)
+        self.crg = _CRG(self.cpu, platform, sys_clk_freq)
         # LiteX wants the processor's memories named; no software is built for them
         self.bus.add_region("sram", SoCRegion(origin=self.cpu.mem_map["sram"], size=0x80000000))
         self.bus.add_region("rom", SoCRegion(origin=self.cpu.mem_map["rom"], size=0x4000000, linker=True))
@@ -81,7 +89,7 @@ class SoC(SoCCore):
         # the DMA engines of the CPU ends: hls_litex takes their ports from soc.sdram.crossbar
         self.hp0 = NativeToAXI(add_hp(self.cpu, 0, DATA_WIDTH))
         # and those of what the circuits read by its name (EHLS.Storage) from soc.sdram.storage
-        self.hp1 = NativeToAXI(add_hp(self.cpu, 1, STORAGE_WIDTH))
+        self.hp1 = DoubledPort(add_hp(self.cpu, 1, STORAGE_WIDTH, "fast"))
         self.sdram = SimpleNamespace(crossbar=self.hp0, storage=self.hp1)
         hls_litex.add_hls(self, hw_dir, packages, device=usp_litex)
 

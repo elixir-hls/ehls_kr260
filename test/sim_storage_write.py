@@ -7,10 +7,10 @@ usage: ELIXIR_HLS=<elixir-hls> test/sim_storage_write.py   (with the Python of `
 import random
 from multiprocessing import Pool
 
-from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check
-from hp0 import STORAGE_WIDTH
+from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check, simulate
+from hp0 import STORAGE_WIDTH, DoubledPort
 from hls_litex_blocks import SharedPort, StorageAlone, end_port
-from migen import Module, passive, run_simulation
+from migen import Module, passive
 
 PAGE = 2 << 20
 
@@ -19,7 +19,7 @@ def bench(latency, ready, width, seed):
     rnd = random.Random(seed)
     dut = Module()
     port = axi.AXIInterface(data_width=width, address_width=ADDRESS_WIDTH, id_width=6)
-    bridge = NativeToAXI(port)
+    bridge = NativeToAXI(port) if width == DATA_WIDTH else DoubledPort(port)
     dut.submodules += bridge
     to, back = bridge.get_port(mode="write"), bridge.get_port(mode="read")
     sizes = [[2], [2] * 16]
@@ -73,7 +73,7 @@ def bench(latency, ready, width, seed):
                     break
                 assert t < 20000, "no count"
             check(f"writer {k}, {width} bits: {at}, {count}: counted", (yield w.source.data) == count)
-            rates[k] = count * 2 * values * 8 / width / t
+            rates[k] = count * 2 * values * 8 / (width if width == DATA_WIDTH else 2 * width) / t
             # at once
             yield r.sink.data.eq(at | count << 32)
             yield r.sink.valid.eq(1)
@@ -93,7 +93,7 @@ def bench(latency, ready, width, seed):
             check(f"writer {k}, {width} bits: {at}, {count}: there when read at once", got == xs)
 
     model = HP0(port, memory, seed, latency=latency, ready=ready)
-    run_simulation(dut, [model.serve(), user(0), user(1)] + [f for k in (0, 1) for f in (feed(writers[k].sinks[0], lists[k]), feed(writers[k].sinks[1], ranges[k]))])
+    simulate(dut, [model], [user(0), user(1)] + [f for k in (0, 1) for f in (feed(writers[k].sinks[0], lists[k]), feed(writers[k].sinks[1], ranges[k]))])
     return rates
 
 
@@ -110,6 +110,7 @@ def run(width, steady):
     else:
         # as the PS's: a response after 12 clocks; the long list of elements of 32 bytes, its wait included, beside the other writer
         rates = bench((12, 12), 1, width, 2)
+        width = width if width == DATA_WIDTH else 2 * width
         check(f"{width} bits: the port kept busy", rates[1] > 0.6, f"{rates[1]:.2f} words a clock")
 
 

@@ -195,7 +195,7 @@ defmodule EHLS.KR260.Target do
   @doc false
   # Linux loads the bitstream (firmware-name), then what its FSBL would have set for this design: the ports' widths
   # (4, 5: S_AXI_HP0_FPD, reading and writing, 32 bits; 6, 7: S_AXI_HP1_FPD, 128; 14: M_AXI_HPM0_FPD, 32), the PL's resets released, pl_clk0 at the SoC's
-  # clock; then the registers as a uio device, with the circuits' interrupt (its number among the SoC's; nil: none)
+  # clock and pl_clk1, HP1's, at twice that; then the registers as a uio device, with the circuits' interrupt (its number among the SoC's; nil: none)
   def overlay(base, size, interrupt) do
     at = Integer.to_string(base, 16) |> String.downcase()
     # pl_ps_irq0 and pl_ps_irq1, 8 lines each, are the GIC's shared interrupts 89 on and 104 on; 4: a high level
@@ -225,6 +225,13 @@ defmodule EHLS.KR260.Target do
     		clocks = <&zynqmp_clk 71>;
     		assigned-clocks = <&zynqmp_clk 71>;
     		assigned-clock-rates = <#{@sys_clk_hz}>;
+    	};
+
+    	ehls_fast_clk: clocking-fast {
+    		compatible = "xlnx,fclk";
+    		clocks = <&zynqmp_clk 72>;
+    		assigned-clocks = <&zynqmp_clk 72>;
+    		assigned-clock-rates = <#{2 * @sys_clk_hz}>;
     	};
 
     	ehls: ehls@#{at} {

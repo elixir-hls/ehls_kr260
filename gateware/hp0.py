@@ -1,9 +1,9 @@
 """The ways from the FPGA to the processor's memory, ports of the PS, and what the DMA engines (hls_litex) see of them,
-LiteDRAM's native ports: S_AXI_HP0_FPD, 32 bits wide, for the CPU ends, and S_AXI_HP1_FPD, 128 bits wide, for what the
-circuits read by its name.
+LiteDRAM's native ports: S_AXI_HP0_FPD, 32 bits wide, for the CPU ends, and S_AXI_HP1_FPD, 128 bits wide at twice the circuits'
+clock, for what the circuits read and write by its name: to them a port of 256 bits.
 
 The ports do not look into the processor's caches: the software cleans and invalidates them (ehls_nerves)."""
-from migen import Array, Cat, ClockSignal, Constant, If, Signal, bits_for
+from migen import Array, Cat, ClockDomainsRenamer, ClockSignal, Constant, If, Mux, Signal, bits_for
 from migen.genlib.roundrobin import SP_CE, RoundRobin
 from litedram.common import LiteDRAMNativePort
 from litex.gen import LiteXModule
@@ -11,16 +11,16 @@ from litex.soc.interconnect import axi, stream
 from litex.soc.interconnect.csr import CSRStatus
 
 DATA_WIDTH = 32       # the CPU ends' port, S_AXI_HP0_FPD; the overlay sets the same (EHLS.KR260.Target)
-STORAGE_WIDTH = 128   # the readers', S_AXI_HP1_FPD; as well
+STORAGE_WIDTH = 128   # that of the data by its name, S_AXI_HP1_FPD; as well. Its clock is `fast` (soc.py), twice the circuits'
 ADDRESS_WIDTH = 49
 
 
-def add_hp(cpu, n, width):
-    """The PS's S_AXI_HP<n>_FPD on `cpu` (LiteX's zynqmp, which has no such port), in the clock domain ps. The PS calls it
+def add_hp(cpu, n, width, clock="ps"):
+    """The PS's S_AXI_HP<n>_FPD on `cpu` (LiteX's zynqmp, which has no such port), in the clock domain `clock`. The PS calls it
     saxigp<n + 2>."""
     port, gp = axi.AXIInterface(data_width=width, address_width=ADDRESS_WIDTH, id_width=6), n + 2
     cpu.config.update({f"PSU__USE__S_AXI_GP{gp}": 1, f"PSU__SAXIGP{gp}__DATA_WIDTH": width})
-    params = {f"i_saxihp{n}_fpd_aclk": ClockSignal("ps")}
+    params = {f"i_saxihp{n}_fpd_aclk": ClockSignal(clock)}
     for name in ("aw", "ar"):
         channel = getattr(port, name)
         for field in ("id", "addr", "len", "size", "burst", "lock", "cache", "prot", "qos", "valid"):
@@ -158,3 +158,57 @@ class NativeToAXI(LiteXModule):
         for i, a in enumerate(asking):
             self.comb += a.ready.eq(channel.ready & room & (turn == i))
         return turn
+
+
+class DoubledPort(LiteXModule):
+    """NativeToAXI on an AXI slave `port` of the clock domain `fast`, twice as fast as sys, for users in sys: its ports are twice as wide as
+    the AXI's, a word of theirs two words there, the lower half first. The clocks need not be in step: everything goes through FIFOs."""
+    def __init__(self, port, fast="fast", reads=64, writes=64, burst=16):
+        self.port, self.fast, self.reads, self.writes, self.burst = port, fast, reads, writes, burst
+        self.bridge = ClockDomainsRenamer(fast)(NativeToAXI(port, writes=2 * writes, reads=2 * reads, burst=burst))
+
+    def get_port(self, mode, data_width=None, **_):
+        width = 2 * self.port.data_width
+        assert data_width in (None, width)
+        narrow = self.bridge.get_port(mode)
+        wide = LiteDRAMNativePort(mode, narrow.address_width - 1, width)
+        half, more = Signal(), {}
+        cross = lambda layout, back=False, depth=16: stream.ClockDomainCrossing(
+            layout, self.fast if back else "sys", "sys" if back else self.fast, depth=depth, buffered=True)
+        # a command is two
+        more["cmd"] = cmd = cross([("addr", wide.address_width)])
+        self.comb += [
+            cmd.sink.valid.eq(wide.cmd.valid), cmd.sink.addr.eq(wide.cmd.addr), wide.cmd.ready.eq(cmd.sink.ready),
+            narrow.cmd.valid.eq(cmd.source.valid), narrow.cmd.we.eq(mode == "write"), narrow.cmd.last.eq(1),
+            narrow.cmd.addr.eq(Cat(half, cmd.source.addr)), cmd.source.ready.eq(narrow.cmd.ready & half),
+        ]
+        sync = getattr(self.sync, self.fast)
+        sync += If(narrow.cmd.valid & narrow.cmd.ready, half.eq(~half))
+        if mode == "read":
+            wide.reads, wide.burst = self.reads, self.burst // 2
+            more["pair"] = pair = ClockDomainsRenamer(self.fast)(stream.Converter(self.port.data_width, width))
+            more["rdata"] = rdata = cross([("data", width)], back=True)
+            self.comb += [
+                pair.sink.valid.eq(narrow.rdata.valid), pair.sink.data.eq(narrow.rdata.data), narrow.rdata.ready.eq(pair.sink.ready),
+                rdata.sink.valid.eq(pair.source.valid), rdata.sink.data.eq(pair.source.data), pair.source.ready.eq(rdata.sink.ready),
+                wide.rdata.valid.eq(rdata.source.valid), wide.rdata.data.eq(rdata.source.data), rdata.source.ready.eq(wide.rdata.ready),
+            ]
+        else:
+            wide.written, wide.writes = Signal(), self.writes
+            bytes_ = self.port.data_width // 8
+            more["wdata"] = wdata = cross([("data", width), ("we", 2 * bytes_)])
+            more["written"] = written = cross([("two", 1)], back=True)
+            upper, second = Signal(), Signal()
+            self.comb += [
+                wdata.sink.valid.eq(wide.wdata.valid), wdata.sink.data.eq(wide.wdata.data), wdata.sink.we.eq(wide.wdata.we),
+                wide.wdata.ready.eq(wdata.sink.ready),
+                narrow.wdata.valid.eq(wdata.source.valid), wdata.source.ready.eq(narrow.wdata.ready & upper),
+                narrow.wdata.data.eq(Mux(upper, wdata.source.data[width // 2:], wdata.source.data[:width // 2])),
+                narrow.wdata.we.eq(Mux(upper, wdata.source.we[bytes_:], wdata.source.we[:bytes_])),
+                # (at most one in two clocks of `fast`: never full)
+                written.sink.valid.eq(narrow.written & second), written.source.ready.eq(1), wide.written.eq(written.source.valid),
+            ]
+            sync += [If(narrow.wdata.valid & narrow.wdata.ready, upper.eq(~upper)), If(narrow.written, second.eq(~second))]
+        for name, m in more.items():
+            setattr(self, f"{mode}{len(self.bridge.natives[mode]) - 1}_{name}", m)
+        return wide
