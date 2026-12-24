@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""What reads data by its name (hls_litex_blocks.py StorageRead) on the bridge to S_AXI_HP0 (gateware/hp0.py) in simulation (Migen),
-no FPGA, against a model of the port (sim_hp0_model.py): pages below and above 4 GB, two readers and a CPU end at the same time.
+"""What reads data by its name (hls_litex_blocks.py StorageRead) on the bridge to S_AXI_HP1 (gateware/hp0.py) in simulation (Migen),
+no FPGA, against a model of the port (sim_hp0_model.py): pages below and above 4 GB, two readers at the same time, sharing the port as
+in hls_litex, beside a CPU end on a port of its own; then all three on one port of 32 bits.
 usage: ELIXIR_HLS=<elixir-hls> test/sim_storage.py   (with the Python of `mix ehls.setup`)"""
 from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check
+from hp0 import STORAGE_WIDTH
 from hls_litex_blocks import CPUIn, SharedPort, StorageRead, end_port
 from migen import Module, passive, run_simulation
 
@@ -15,11 +17,16 @@ class Memory(dict):
         return (at >> 21) * 0x9E3779B1 + (at & PAGE - 1) & 0xFFFFFFFF
 
 
-def bench(latency, reads, ready, stalls):
-    port = axi.AXIInterface(data_width=DATA_WIDTH, address_width=ADDRESS_WIDTH, id_width=6)
+def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
+    """The clocks the readers took."""
     dut = Module()
-    dut.submodules.bridge = bridge = NativeToAXI(port)
-    ports, end = [bridge.get_port(mode="read", data_width=32) for _ in range(2)], bridge.get_port(mode="read", data_width=32)
+    widths = [DATA_WIDTH] if width == DATA_WIDTH else [DATA_WIDTH, width]
+    axis = [axi.AXIInterface(data_width=w, address_width=ADDRESS_WIDTH, id_width=6) for w in widths]
+    bridges = [NativeToAXI(port) for port in axis]
+    dut.submodules += bridges
+    end, shared = bridges[0].get_port(mode="read", data_width=32), bridges[-1].get_port(mode="read")
+    ports = [end_port(shared) for _ in range(2)]
+    dut.submodules += SharedPort(shared, ports)
     readers = [StorageRead(p, [1] * 16, 8) for p in ports]
     ends = [end_port(end)]
     cpu = CPUIn(ends[0])
@@ -79,17 +86,20 @@ def bench(latency, reads, ready, stalls):
                 sent.append((yield cpu.source.data))
 
     gots = [[], []]
-    hp0 = HP0(port, memory, 6, latency=latency, reads=reads, ready=ready)
-    run_simulation(dut, [hp0.serve(), transfer()] + [f for r, g in zip(readers, gots) for f in (reader(r, g), feed(r))])
+    models = [HP0(port, memory, 6, latency=latency, reads=reads, ready=ready) for port in axis]
+    run_simulation(dut, [m.serve() for m in models] + [transfer()] + [f for r, g in zip(readers, gots) for f in (reader(r, g), feed(r))])
     for i, got in enumerate(gots):
         check(f"reader {i}: its lists, over pages below and above 4 GB", got == list(wanted()), len(got))
     check("the CPU end beside them", sent == [memory.get(0x8_0060_0000 + 4 * k) for k in range(500)])
     return clocks[0]
 
 
-bench((20, 60), 1000, 0.7, True)
-# the PS's: 16 reads on their way, an answer after 27 clocks; three share one port of a word a clock
-clocks = bench((27, 27), 16, 1, False)
-words = 2 * 4 * (40 + 6 + 2 + 300) + 500
-check("the port kept busy", words / clocks > 0.8, f"{words / clocks:.2f} words a clock")
+for width in (STORAGE_WIDTH, DATA_WIDTH):
+    print(f"-- the readers' port {width} bits")
+    bench((20, 60), 1000, 0.7, True, width)
+    # the PS's: 16 reads on their way, an answer after 27 clocks; a word a clock of the port, for the two and at 32 bits the CPU end
+    clocks = bench((27, 27), 16, 1, False, width)
+    size = width // 32
+    words = 2 * 4 * (40 + 6 + 2 + 300) / size + (500 if size == 1 else 0)
+    check("the port kept busy", words / clocks > 0.8, f"{words / clocks:.2f} words a clock")
 print("OK")

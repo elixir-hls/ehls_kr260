@@ -27,6 +27,7 @@ class HP0:
         self.reads, self.ready = reads, ready
         self.lengths, self.clocks = [], 0
         self.port, self.words, self.rand, self.latency, self.refuse = port, words, random.Random(seed), latency, refuse
+        self.bytes = port.data_width // 8
         self.most = 0     # reads on their way at once
 
     @passive
@@ -36,9 +37,10 @@ class HP0:
 
         def request(channel):
             fields = (yield channel.size), (yield channel.burst)
-            assert fields == (2, 1), fields
+            n = self.bytes
+            assert fields == (n.bit_length() - 1, 1), fields
             address, words = (yield channel.addr), (yield channel.len) + 1
-            assert words <= 16 and address // 4096 == (address + 4 * words - 1) // 4096, (address, words)
+            assert words <= 16 and address // 4096 == (address + n * words - 1) // 4096, (address, words)
             return address, words
 
         offered = None
@@ -50,7 +52,7 @@ class HP0:
             r, b = bool(reads) and reads[0][0] <= t, bool(writes) and writes[0][0] <= t
             yield p.r.valid.eq(r)
             if r:
-                yield p.r.data.eq(self.words.get(reads[0][1], 0))
+                yield p.r.data.eq(sum(self.words.get(reads[0][1] + b, 0) << 8 * b for b in range(0, self.bytes, 4)))
                 yield p.r.resp.eq(2 if reads[0][1] in self.refuse else 0)
                 yield p.r.last.eq(reads[0][2])
                 yield p.r.id.eq(reads[0][3])
@@ -68,7 +70,7 @@ class HP0:
                     offered = None
                     at = t + rand.randint(*self.latency)
                     whose = yield p.ar.id
-                    reads += [(at, address + 4 * k, k == n - 1, whose) for k in range(n)]
+                    reads += [(at, address + self.bytes * k, k == n - 1, whose) for k in range(n)]
                     self.lengths.append(n)
             else:
                 assert offered is None, "an address withdrawn"

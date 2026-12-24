@@ -1,7 +1,8 @@
-"""The way from the FPGA to the processor's memory: the port S_AXI_HP0_FPD (saxigp2 of the PS), 32 bits wide, and what
-the DMA engines of the CPU ends (hls_litex) see of it, LiteDRAM's native ports.
+"""The ways from the FPGA to the processor's memory, ports of the PS, and what the DMA engines (hls_litex) see of them,
+LiteDRAM's native ports: S_AXI_HP0_FPD, 32 bits wide, for the CPU ends, and S_AXI_HP1_FPD, 128 bits wide, for what the
+circuits read by its name.
 
-The port does not look into the processor's caches: the software cleans and invalidates them (ehls_nerves)."""
+The ports do not look into the processor's caches: the software cleans and invalidates them (ehls_nerves)."""
 from migen import Array, Cat, ClockSignal, Constant, If, Signal, bits_for
 from migen.genlib.roundrobin import SP_CE, RoundRobin
 from litedram.common import LiteDRAMNativePort
@@ -9,29 +10,31 @@ from litex.gen import LiteXModule
 from litex.soc.interconnect import axi, stream
 from litex.soc.interconnect.csr import CSRStatus
 
-DATA_WIDTH = 32       # the overlay sets the same (EHLS.KR260.Target)
+DATA_WIDTH = 32       # the CPU ends' port, S_AXI_HP0_FPD; the overlay sets the same (EHLS.KR260.Target)
+STORAGE_WIDTH = 128   # the readers', S_AXI_HP1_FPD; as well
 ADDRESS_WIDTH = 49
 
 
-def add_hp0(cpu):
-    """The PS's S_AXI_HP0_FPD on `cpu` (LiteX's zynqmp, which has no such port), in the clock domain ps."""
-    port = axi.AXIInterface(data_width=DATA_WIDTH, address_width=ADDRESS_WIDTH, id_width=6)
-    cpu.config.update({"PSU__USE__S_AXI_GP2": 1, "PSU__SAXIGP2__DATA_WIDTH": DATA_WIDTH})
-    params = {"i_saxihp0_fpd_aclk": ClockSignal("ps")}
+def add_hp(cpu, n, width):
+    """The PS's S_AXI_HP<n>_FPD on `cpu` (LiteX's zynqmp, which has no such port), in the clock domain ps. The PS calls it
+    saxigp<n + 2>."""
+    port, gp = axi.AXIInterface(data_width=width, address_width=ADDRESS_WIDTH, id_width=6), n + 2
+    cpu.config.update({f"PSU__USE__S_AXI_GP{gp}": 1, f"PSU__SAXIGP{gp}__DATA_WIDTH": width})
+    params = {f"i_saxihp{n}_fpd_aclk": ClockSignal("ps")}
     for name in ("aw", "ar"):
         channel = getattr(port, name)
         for field in ("id", "addr", "len", "size", "burst", "lock", "cache", "prot", "qos", "valid"):
-            params[f"i_saxigp2_{name}{field}"] = getattr(channel, field)
-        params[f"i_saxigp2_{name}user"] = 0
-        params[f"o_saxigp2_{name}ready"] = channel.ready
+            params[f"i_saxigp{gp}_{name}{field}"] = getattr(channel, field)
+        params[f"i_saxigp{gp}_{name}user"] = 0
+        params[f"o_saxigp{gp}_{name}ready"] = channel.ready
     for field in ("data", "strb", "last", "valid"):
-        params[f"i_saxigp2_w{field}"] = getattr(port.w, field)
-    params["o_saxigp2_wready"] = port.w.ready
+        params[f"i_saxigp{gp}_w{field}"] = getattr(port.w, field)
+    params[f"o_saxigp{gp}_wready"] = port.w.ready
     for name, fields in (("b", ("id", "resp", "valid")), ("r", ("id", "data", "resp", "last", "valid"))):
         channel = getattr(port, name)
         for field in fields:
-            params[f"o_saxigp2_{name}{field}"] = getattr(channel, field)
-        params[f"i_saxigp2_{name}ready"] = channel.ready
+            params[f"o_saxigp{gp}_{name}{field}"] = getattr(channel, field)
+        params[f"i_saxigp{gp}_{name}ready"] = channel.ready
     cpu.cpu_params.update(params)
     return port
 
@@ -76,7 +79,8 @@ class NativeToAXI(LiteXModule):
         failed = (port.b.valid & port.b.ready & (port.b.resp != 0)) | (port.r.valid & port.r.ready & (port.r.resp != 0))
         self.sync += If(failed, self.error.status.eq(1))
 
-    def get_port(self, mode, data_width=DATA_WIDTH, **_):
+    def get_port(self, mode, data_width=None, **_):
+        data_width = data_width or self.port.data_width
         assert mode in self.natives and data_width == self.port.data_width and not self.finalized
         bytes_log2 = (data_width // 8 - 1).bit_length()
         native = LiteDRAMNativePort(mode, self.port.address_width - bytes_log2, data_width)
