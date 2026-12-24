@@ -56,16 +56,14 @@ def design_id(hw_dir, packages):
 class _CRG(LiteXModule):
     """sys: the processor's pl_clk0 and its reset; fast: its pl_clk1, twice as fast, for the memory's port HP1 (the overlay sets the rates).
     Between them only FIFOs of two clocks (hp0.DoubledPort)."""
-    def __init__(self, cpu, platform, sys_clk_freq):
+    def __init__(self, cpu, sys_clk_freq):
         self.cd_sys = ClockDomain()
         self.cd_fast = ClockDomain()
         cpu.config.update({"PSU__FPGA_PL1_ENABLE": 1, "PSU__CRL_APB__PL1_REF_CTRL__FREQMHZ": 2 * sys_clk_freq / 1e6})
         cpu.cpu_params["o_pl_clk1"] = ClockSignal("fast")
         self.comb += [ClockSignal("sys").eq(ClockSignal("ps")), ResetSignal("sys").eq(ResetSignal("ps"))]
         self.specials += AsyncResetSynchronizer(self.cd_fast, ResetSignal("ps"))
-        # what goes from one to the other arrives within a clock of `fast`, whenever that is (the FIFOs' pointers change a bit at a time)
-        for a, b in (("0", "1"), ("1", "0")):
-            platform.add_platform_command(f"set_max_delay -datapath_only -from [get_clocks clk_pl_{a}] -to [get_clocks clk_pl_{b}] {5e8 / sys_clk_freq:.3f}")
+        # (Vivado knows the two from the PS, of one PLL, and times what goes from one to the other within a clock of `fast`)
 
 
 class SoC(SoCCore):
@@ -75,7 +73,7 @@ class SoC(SoCCore):
                          ident=f"Elixir HLS on KR260 {design_id(hw_dir, packages)}",
                          ident_version=False)
         self.cpu.config.update(platform.psu_config)
-        self.crg = _CRG(self.cpu, platform, sys_clk_freq)
+        self.crg = _CRG(self.cpu, sys_clk_freq)
         # LiteX wants the processor's memories named; no software is built for them
         self.bus.add_region("sram", SoCRegion(origin=self.cpu.mem_map["sram"], size=0x80000000))
         self.bus.add_region("rom", SoCRegion(origin=self.cpu.mem_map["rom"], size=0x4000000, linker=True))
