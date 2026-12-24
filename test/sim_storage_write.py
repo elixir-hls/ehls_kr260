@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""What writes data by its name (hls_litex_blocks.py StorageWrite) on the bridge to S_AXI_HP1 (gateware/hp0.py) in simulation (Migen), no
+"""What writes data by its name (hls_litex_blocks.py WriteLists, WriteEngine) on the bridge to S_AXI_HP1 (gateware/hp0.py) in simulation (Migen), no
 FPGA, against a model of the port (sim_hp0_model.py), which has a word only when its response comes: two writers sharing the port as in
-hls_litex, elements of 2 and of 32 bytes. Once a count comes, a reader (StorageRead) of the same port reads the list at once: all of it is
+hls_litex, elements of 2 and of 32 bytes. Once a count comes, a reader of the same port reads the list at once: all of it is
 there, over pages below and above 4 GB.
 usage: ELIXIR_HLS=<elixir-hls> test/sim_storage_write.py   (with the Python of `mix ehls.setup`)"""
 import random
@@ -9,7 +9,7 @@ from multiprocessing import Pool
 
 from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check
 from hp0 import STORAGE_WIDTH
-from hls_litex_blocks import SharedPort, StorageRead, StorageWrite, end_port
+from hls_litex_blocks import SharedPort, StorageAlone, end_port
 from migen import Module, passive, run_simulation
 
 PAGE = 2 << 20
@@ -24,7 +24,7 @@ def bench(latency, ready, width, seed):
     to, back = bridge.get_port(mode="write"), bridge.get_port(mode="read")
     sizes = [[2], [2] * 16]
     out, into = [end_port(to) for _ in sizes], [end_port(back) for _ in sizes]
-    writers, readers = [StorageWrite(p, s, 32) for p, s in zip(out, sizes)], [StorageRead(p, s, 32) for p, s in zip(into, sizes)]
+    writers, readers = [StorageAlone(p, "write", s, 32) for p, s in zip(out, sizes)], [StorageAlone(p, "read", s, 32) for p, s in zip(into, sizes)]
     dut.submodules += writers + readers + [SharedPort(to, out), SharedPort(back, into)]
     pages = [[0x4000_0000, 0x8_7FE0_0000], [0x8_0060_0000, 0x5000_0000]]
     memory, rates = {}, {}
@@ -56,7 +56,7 @@ def bench(latency, ready, width, seed):
             for i, p in enumerate(pages[k]):
                 yield from u.page_index.write(i)
                 yield from u.page.write(p // PAGE)
-            yield from u.size.write(2 * edge)
+            yield from u.size.write(2 * PAGE)
         for at, count in [(0, 5), (3, 9), (edge - 3, 7), (17, 1), (1, 0), (2 * edge - 4, 4), (100, 120)]:
             xs = [[rnd.getrandbits(16) for _ in range(values)] for _ in range(count)]
             for i, x in enumerate(xs):

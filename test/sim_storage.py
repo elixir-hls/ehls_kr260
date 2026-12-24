@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What reads data by its name (hls_litex_blocks.py StorageRead) on the bridge to S_AXI_HP1 (gateware/hp0.py) in simulation (Migen),
+"""What reads data by its name (hls_litex_blocks.py ReadLists, ReadEngine) on the bridge to S_AXI_HP1 (gateware/hp0.py) in simulation (Migen),
 no FPGA, against a model of the port (sim_hp0_model.py): pages below and above 4 GB, two readers at the same time, sharing the port as
 in hls_litex, beside a CPU end on a port of its own; then all three on one port of 32 bits.
 usage: ELIXIR_HLS=<elixir-hls> test/sim_storage.py   (with the Python of `mix ehls.setup`)"""
@@ -7,7 +7,7 @@ from multiprocessing import Pool
 
 from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check
 from hp0 import STORAGE_WIDTH
-from hls_litex_blocks import CPUIn, SharedPort, StorageRead, end_port
+from hls_litex_blocks import CPUIn, SharedPort, StorageAlone, end_port
 from migen import Module, passive, run_simulation
 
 PAGE = 2 << 20
@@ -29,7 +29,7 @@ def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
     end, shared = bridges[0].get_port(mode="read", data_width=32), bridges[-1].get_port(mode="read")
     ports = [end_port(shared) for _ in range(2)]
     dut.submodules += SharedPort(shared, ports)
-    readers = [StorageRead(p, [1] * 16, 8) for p in ports]
+    readers = [StorageAlone(p, "read", [1] * 16, 8) for p in ports]
     ends = [end_port(end)]
     cpu = CPUIn(ends[0])
     dut.submodules += readers + [SharedPort(end, ends), cpu]
@@ -52,7 +52,7 @@ def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
         for i, p in enumerate(pages):
             yield from r.page_index.write(i)
             yield from r.page.write(p // PAGE)
-        yield from r.size.write(3 * edge)
+        yield from r.size.write(3 * PAGE)
         yield from r.hold.write(0)
         n, t = len(list(wanted())), 0
         while len(got) < n and t < 60000:
