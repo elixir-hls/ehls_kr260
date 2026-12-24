@@ -5,10 +5,10 @@ in hls_litex, beside a CPU end on a port of its own; then all three on one port 
 usage: ELIXIR_HLS=<elixir-hls> test/sim_storage.py   (with the Python of `mix ehls.setup`)"""
 from multiprocessing import Pool
 
-from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check
-from hp0 import STORAGE_WIDTH
+from sim_hp0_model import ADDRESS_WIDTH, DATA_WIDTH, HP0, NativeToAXI, axi, check, simulate
+from hp0 import STORAGE_WIDTH, DoubledPort
 from hls_litex_blocks import CPUIn, SharedPort, StorageAlone, end_port
-from migen import Module, passive, run_simulation
+from migen import Module, passive
 
 PAGE = 2 << 20
 
@@ -24,7 +24,7 @@ def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
     dut = Module()
     widths = [DATA_WIDTH] if width == DATA_WIDTH else [DATA_WIDTH, width]
     axis = [axi.AXIInterface(data_width=w, address_width=ADDRESS_WIDTH, id_width=6) for w in widths]
-    bridges = [NativeToAXI(port) for port in axis]
+    bridges = [NativeToAXI(port) if port is axis[0] else DoubledPort(port) for port in axis]
     dut.submodules += bridges
     end, shared = bridges[0].get_port(mode="read", data_width=32), bridges[-1].get_port(mode="read")
     ports = [end_port(shared) for _ in range(2)]
@@ -89,7 +89,7 @@ def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
 
     gots = [[], []]
     models = [HP0(port, memory, 6, latency=latency, reads=reads, ready=ready) for port in axis]
-    run_simulation(dut, [m.serve() for m in models] + [transfer()] + [f for r, g in zip(readers, gots) for f in (reader(r, g), feed(r))])
+    simulate(dut, models, [transfer()] + [f for r, g in zip(readers, gots) for f in (reader(r, g), feed(r))])
     for i, got in enumerate(gots):
         check(f"reader {i}: its lists, over pages below and above 4 GB", got == list(wanted()), len(got))
     check("the CPU end beside them", sent == [memory.get(0x8_0060_0000 + 4 * k) for k in range(500)])
@@ -109,9 +109,9 @@ def run(width, steady):
     else:
         # the PS's: 16 reads on their way, an answer after 27 clocks; a word a clock of the port, for the two and at 32 bits the CPU end
         clocks = bench((27, 27), 16, 1, False, width)
-        size = width // 32
+        size = 1 if width == DATA_WIDTH else 2 * width // 32
         words = 2 * 4 * (40 + 6 + 2 + 300) / size + (500 if size == 1 else 0)
-        check(f"the readers' port, {width} bits, kept busy", words / clocks > 0.8, f"{words / clocks:.2f} words a clock")
+        check(f"the readers' port, {32 * size} bits to them, kept busy", words / clocks > 0.8, f"{words / clocks:.2f} words a clock")
 
 
 if __name__ == "__main__":

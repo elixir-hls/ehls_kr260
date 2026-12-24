@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.environ["ELIXIR_HLS"], "priv", "backend", "li
 sys.path.insert(0, os.path.join(HERE, "..", "gateware"))
 
 from litex.soc.interconnect import axi
-from migen import passive
+from migen import ClockDomain, passive, run_simulation
 
 from hp0 import ADDRESS_WIDTH, DATA_WIDTH, NativeToAXI
 
@@ -93,3 +93,13 @@ class HP0:
                 address, whose = addresses.pop(0)
                 writes.append((t + rand.randint(*self.latency), address, data.pop(0), whose))
             t += 1
+
+
+def simulate(dut, models, processes):
+    """`models` (HP0) and `processes`: a model of 32 bits in the circuits' clock, a wider one at twice that (hp0.DoubledPort), not in step."""
+    at = {"sys": list(processes), "fast": []}
+    for m in models:
+        at["sys" if m.bytes == DATA_WIDTH // 8 else "fast"].append(m.serve())
+    if at["fast"]:
+        dut.clock_domains.cd_fast = ClockDomain()
+    run_simulation(dut, at, clocks={"sys": (10, 3), "fast": 5})
