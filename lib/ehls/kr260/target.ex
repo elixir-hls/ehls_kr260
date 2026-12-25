@@ -27,7 +27,7 @@ defmodule EHLS.KR260.Target do
   def name, do: :kr260
 
   @impl true
-  def backends, do: [device: EHLS.Device.Generic, soc: EHLS.SoC.LiteX, runtime: EHLS.Runtime.Nerves]
+  def backends, do: [device: EHLS.Device.UltraScale, soc: EHLS.SoC.LiteX, runtime: EHLS.Runtime.Nerves]
 
   @impl true
   def board_gpio, do: Path.join(@me, "board_gpio.json")
