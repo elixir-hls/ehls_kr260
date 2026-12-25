@@ -85,7 +85,7 @@ takes nothing. It needs `/dev/ehls_usb` in the kernel (branch `usb-sideband` of
 The circuits' clock is 100 MHz, the processor's `pl_clk0`; `pl_clk1` is twice that. Their registers are at 0xA0000000, on the port M_AXI_HPM0_FPD.
 Their DMA engines reach the processor's memory by the port S_AXI_HP0_FPD (32 bits, 400 MB/s), and what they read and write by its name (`EHLS.Storage`)
 goes by S_AXI_HP1_FPD, S_AXI_HP3_FPD, S_AXI_HPC0_FPD and S_AXI_HPC1_FPD (each 128 bits at 200 MHz, 3200 MB/s; to the circuits 256 bits;
-the four together 12,700 MB/s as measured where all read one place, and little more than half as much where four places are a multiple of 64 KB apart: they are rows of
+the four together 12,200 to 12,500 MB/s in long reads as measured, and 7,400 where the four places are a multiple of 64 KB apart: they are rows of
 one bank of the DRAM, and 16 KB more is enough), all past its caches: the lists a circuit reads take turns, so that four `read`s next to each other come at once, and all is
 written by HP1.
 

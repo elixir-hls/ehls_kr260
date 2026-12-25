@@ -11,6 +11,7 @@ from hls_litex_blocks import CPUIn, SharedPort, StorageAlone, end_port
 from migen import Module, passive
 
 PAGE = 2 << 20
+EDGE = PAGE // 16        # a page, in elements
 
 
 class Memory(dict):
@@ -19,7 +20,10 @@ class Memory(dict):
         return (at >> 21) * 0x9E3779B1 + (at & PAGE - 1) & 0xFFFFFFFF
 
 
-def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
+RANGES = [(0, 40), (EDGE - 3, 6), (2 * EDGE - 1, 2), (7, 0), (2 * EDGE + 5, 300)]
+
+
+def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH, ranges=RANGES):
     """The clocks the readers took."""
     dut = Module()
     widths = [DATA_WIDTH] if width == DATA_WIDTH else [DATA_WIDTH, width]
@@ -34,8 +38,6 @@ def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
     cpu = CPUIn(ends[0])
     dut.submodules += readers + [SharedPort(end, ends), cpu]
     pages = [0x4000_0000, 0x8_7FE0_0000, 0x8_0060_0000]
-    edge = PAGE // 16
-    ranges = [(0, 40), (edge - 3, 6), (2 * edge - 1, 2), (7, 0), (2 * edge + 5, 300)]
     memory, clocks = Memory(), [0]
 
     def wanted():
@@ -43,7 +45,7 @@ def bench(latency, reads, ready, stalls, width=STORAGE_WIDTH):
             if not count:
                 yield 0, 0, 1
             for i in range(at, at + count):
-                words = [memory.get(pages[i // edge] + i % edge * 16 + 4 * w) for w in range(4)]
+                words = [memory.get(pages[i // EDGE] + i % EDGE * 16 + 4 * w) for w in range(4)]
                 yield sum(w << 32 * j for j, w in enumerate(words)), 1, int(i == at + count - 1)
 
     def reader(r, got):
@@ -104,7 +106,11 @@ def case(c):
 
 
 def run(width, steady):
-    if not steady:
+    if steady == "far":
+        # the PS's with four such ports at work, an answer after 0.55 us: 700 elements in a row for each reader, half a word each
+        clocks = bench((110, 110), 16, 1, False, width, [(0, 700)])
+        check("long reads, answers after 0.55 us", 700 / clocks > 0.85, f"{700 / clocks:.2f} words a clock")
+    elif not steady:
         bench((20, 60), 1000, 0.7, True, width)
     else:
         # the PS's: 16 reads on their way, an answer after 27 clocks; a word a clock of the port, for the two and at 32 bits the CPU end
@@ -116,5 +122,5 @@ def run(width, steady):
 
 if __name__ == "__main__":
     with Pool(4) as pool:
-        pool.map(case, [(width, steady) for width in (STORAGE_WIDTH, DATA_WIDTH) for steady in (False, True)], chunksize=1)
+        pool.map(case, [(width, steady) for width in (STORAGE_WIDTH, DATA_WIDTH) for steady in (False, True)] + [(STORAGE_WIDTH, "far")], chunksize=1)
     print("OK")
