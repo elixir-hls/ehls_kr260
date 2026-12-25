@@ -72,9 +72,9 @@ class NativeToAXI(LiteXModule):
     many to read and to write as are asked for, taking turns by the transaction, each with an ID of its own. The data and
     the responses of one come in its commands' order. A word written is a transaction of its own; words read in a row are
     joined (ReadBursts). A port to write has `written`, a clock per response, by which its user knows its words
-    are in memory (hls_litex_blocks.SharedPort). `reads`, `writes`: how many words of one port may be on their way."""
-    def __init__(self, port, writes=64, reads=64, burst=16):
-        self.port, self.writes, self.reads, self.burst = port, writes, reads, burst
+    are in memory (hls_litex_blocks.SharedPort). `reads`, `writes`: how many words of one port may be on their way; `enough`: of ReadBursts."""
+    def __init__(self, port, writes=64, reads=64, burst=16, enough=4):
+        self.port, self.writes, self.reads, self.burst, self.enough = port, writes, reads, burst, enough
         self.natives = {"read": [], "write": []}
         self.error = CSRStatus(description="A transaction was refused (an address the port cannot reach), since the "
                                            "FPGA was loaded.")
@@ -105,7 +105,7 @@ class NativeToAXI(LiteXModule):
                 channel.cache.eq(0b0011 if channel is port.ar else 0b0010),
             ]
         if reads:
-            self.bursts = [ReadBursts(n.cmd, self.burst, 4096 >> bytes_log2) for n in reads]
+            self.bursts = [ReadBursts(n.cmd, self.burst, 4096 >> bytes_log2, self.enough) for n in reads]
             self.submodules += self.bursts
             turn = self._turns(port.ar, self.bursts)
             self.comb += [
@@ -165,10 +165,12 @@ class NativeToAXI(LiteXModule):
 
 class DoubledPort(LiteXModule):
     """NativeToAXI on an AXI slave `port` of the clock domain `fast`, twice as fast as sys, for users in sys: its ports are twice as wide as
-    the AXI's, a word of theirs two words there, the lower half first. The clocks need not be in step: everything goes through FIFOs."""
-    def __init__(self, port, fast="fast", reads=64, writes=64, burst=16):
+    the AXI's, a word of theirs two words there, the lower half first. The clocks need not be in step: everything goes through FIFOs.
+    Long reads go at the port's rate while an answer takes up to some 0.75 us (with four of these ports at work, by their rate, about 0.55): 16 transactions at
+    once is all the port takes, so each is as long as it can be, and what they bring, 128 words of the users', may be on its way."""
+    def __init__(self, port, fast="fast", reads=128, writes=64, burst=16):
         self.port, self.fast, self.reads, self.writes, self.burst = port, fast, reads, writes, burst
-        self.bridge = ClockDomainsRenamer(fast)(NativeToAXI(port, writes=2 * writes, reads=2 * reads, burst=burst))
+        self.bridge = ClockDomainsRenamer(fast)(NativeToAXI(port, writes=2 * writes, reads=2 * reads, burst=burst, enough=burst))
 
     def get_port(self, mode, data_width=None, **_):
         width = 2 * self.port.data_width
