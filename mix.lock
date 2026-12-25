@@ -1,5 +1,5 @@
 %{
   "ehls_nerves": {:git, "https://github.com/elixir-hls/ehls_nerves.git", "33a4e567d087b6cb355f2feec37645239c613f63", [branch: "main"]},
-  "elixir_hls": {:git, "https://github.com/elixir-hls/elixir-hls-dev.git", "3d44650ef596136eaaf838e3dce029b31890b398", [branch: "main"]},
+  "elixir_hls": {:git, "https://github.com/elixir-hls/elixir-hls-dev.git", "18d471aa4661833b867c5803567a947891856eb8", [branch: "main"]},
   "elixir_make": {:hex, :elixir_make, "0.10.1", "f5a44ab6b48421de1c4fd33c147e22cd2f82fd86e8a9a4d24809d466cad63c5e", [:mix], [], "hexpm", "ce1eaa234bc87f0279718e793fd6f8ad35b4e8ee8d412329e3879eee8d40adba"},
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 The SoC in the KR260's FPGA: LiteX's bus and registers behind the processor's AXI port HPM0, with the application's
-circuits (elixir-hls' priv/backend/litex/hls_litex.py), whose DMA engines reach the memory by the ports HP0 and HP1 (hp0.py).
+circuits (elixir-hls' priv/backend/litex/hls_litex.py), whose DMA engines reach the memory by the ports of hp0.py.
 Linux runs on the processor; it loads the FPGA part only, so nothing of the processor's configuration here takes
 effect (the overlay sets the clock and the ports' widths).
 
@@ -54,7 +54,7 @@ def design_id(hw_dir, packages):
 
 
 class _CRG(LiteXModule):
-    """sys: the processor's pl_clk0 and its reset; fast: its pl_clk1, twice as fast, for the memory's ports HP1 and HP3 (the overlay sets the rates).
+    """sys: the processor's pl_clk0 and its reset; fast: its pl_clk1, twice as fast, for the memory's ports of 128 bits (the overlay sets the rates).
     Between them only FIFOs of two clocks (hp0.DoubledPort)."""
     def __init__(self, cpu, sys_clk_freq):
         self.cd_sys = ClockDomain()
@@ -86,12 +86,12 @@ class SoC(SoCCore):
             "io_csr": SoCRegion(origin=base, size=csr_size, cached=False),
         }
         # the DMA engines of the CPU ends: hls_litex takes their ports from soc.sdram.crossbar
-        self.hp0 = NativeToAXI(add_hp(self.cpu, 0, DATA_WIDTH))
-        # and those of what the circuits read by its name (EHLS.Storage) from soc.sdram.storage, two in turn. (HP2 shares its way to the memory
-        # with the processor and HP1)
-        self.hp1 = DoubledPort(add_hp(self.cpu, 1, STORAGE_WIDTH, "fast"))
-        self.hp3 = DoubledPort(add_hp(self.cpu, 3, STORAGE_WIDTH, "fast"))
-        self.sdram = SimpleNamespace(crossbar=self.hp0, storage=[self.hp1, self.hp3])
+        self.hp0 = NativeToAXI(add_hp(self.cpu, "HP0", DATA_WIDTH))
+        # and those of what the circuits read by its name (EHLS.Storage) from soc.sdram.storage, four in turn, all written by the first. (Not
+        # HP2, which has one way to the memory together with HP1: with it four are as fast alone, but slower beside a busy processor)
+        self.hp1, self.hp3, self.hpc0, self.hpc1 = storage = [
+            DoubledPort(add_hp(self.cpu, name, STORAGE_WIDTH, "fast")) for name in ("HP1", "HP3", "HPC0", "HPC1")]
+        self.sdram = SimpleNamespace(crossbar=self.hp0, storage=storage)
         hls_litex.add_hls(self, hw_dir, packages, device=usp_litex)
 
 

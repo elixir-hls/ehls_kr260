@@ -194,8 +194,8 @@ defmodule EHLS.KR260.Target do
 
   @doc false
   # Linux loads the bitstream (firmware-name), then what its FSBL would have set for this design: the ports' widths
-  # (4, 5: S_AXI_HP0_FPD, reading and writing, 32 bits; 6, 7: S_AXI_HP1_FPD, 128; 10, 11: S_AXI_HP3_FPD, 128; 14: M_AXI_HPM0_FPD, 32), the PL's resets released, pl_clk0 at the SoC's
-  # clock and pl_clk1, HP1's and HP3's, at twice that; then the registers as a uio device, with the circuits' interrupt (its number among the SoC's; nil: none)
+  # (4, 5: S_AXI_HP0_FPD, reading and writing, 32 bits; 0 to 3: S_AXI_HPC0_FPD and HPC1, 6, 7: HP1, 10, 11: HP3, 128 each; 14: M_AXI_HPM0_FPD, 32), the PL's
+  # resets released, pl_clk0 at the SoC's clock and pl_clk1, that of the ports of 128 bits, at twice that; then the registers as a uio device, with the circuits' interrupt (its number among the SoC's; nil: none)
   def overlay(base, size, interrupt) do
     at = Integer.to_string(base, 16) |> String.downcase()
     # pl_ps_irq0 and pl_ps_irq1, 8 lines each, are the GIC's shared interrupts 89 on and 104 on; 4: a high level
@@ -216,7 +216,7 @@ defmodule EHLS.KR260.Target do
 
     	ehls_afi: afi {
     		compatible = "xlnx,afi-fpga";
-    		config-afi = <4 2>, <5 2>, <6 0>, <7 0>, <10 0>, <11 0>, <14 0x800>;
+    		config-afi = <0 0>, <1 0>, <2 0>, <3 0>, <4 2>, <5 2>, <6 0>, <7 0>, <10 0>, <11 0>, <14 0x800>;
     		resets = <&zynqmp_reset 116>;
     	};
 
