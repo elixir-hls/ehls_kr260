@@ -1,8 +1,10 @@
 """The ways from the FPGA to the processor's memory, ports of the PS, and what the DMA engines (hls_litex) see of them,
 LiteDRAM's native ports: S_AXI_HP0_FPD, 32 bits wide, for the CPU ends, and S_AXI_HP1_FPD, 128 bits wide at twice the circuits'
-clock, for what the circuits read and write by its name: to them a port of 256 bits. S_AXI_HP3_FPD is a second one of these, to read.
+clock, for what the circuits read and write by its name: to them a port of 256 bits. S_AXI_HP3_FPD, S_AXI_HPC0_FPD and S_AXI_HPC1_FPD are
+three more of these, to read.
 
-The ports do not look into the processor's caches: the software cleans and invalidates them (ehls_nerves)."""
+The ports do not look into the processor's caches, the two HPC not either: what is read is marked as not cached. The software cleans and
+invalidates them (ehls_nerves)."""
 from migen import Array, Cat, ClockDomainsRenamer, ClockSignal, Constant, If, Mux, Signal, bits_for
 from migen.genlib.roundrobin import SP_CE, RoundRobin
 from litedram.common import LiteDRAMNativePort
@@ -11,30 +13,30 @@ from litex.soc.interconnect import axi, stream
 from litex.soc.interconnect.csr import CSRStatus
 
 DATA_WIDTH = 32       # the CPU ends' port, S_AXI_HP0_FPD; the overlay sets the same (EHLS.KR260.Target)
-STORAGE_WIDTH = 128   # those of the data by its name, S_AXI_HP1_FPD and S_AXI_HP3_FPD; as well. Its clock is `fast` (soc.py), twice the circuits'
+STORAGE_WIDTH = 128   # those of the data by its name; as well. Its clock is `fast` (soc.py), twice the circuits'
 ADDRESS_WIDTH = 49
 
 
-def add_hp(cpu, n, width, clock="ps"):
-    """The PS's S_AXI_HP<n>_FPD on `cpu` (LiteX's zynqmp, which has no such port), in the clock domain `clock`. The PS calls it
-    saxigp<n + 2>."""
-    port, gp = axi.AXIInterface(data_width=width, address_width=ADDRESS_WIDTH, id_width=6), n + 2
+def add_hp(cpu, name, width, clock="ps"):
+    """The PS's S_AXI_<name>_FPD (HP0 to HP3, HPC0, HPC1) on `cpu` (LiteX's zynqmp, which has no such port), in the clock domain `clock`.
+    The PS calls it saxigp<n>."""
+    port, gp = axi.AXIInterface(data_width=width, address_width=ADDRESS_WIDTH, id_width=6), ("HPC0", "HPC1", "HP0", "HP1", "HP2", "HP3").index(name)
     cpu.config.update({f"PSU__USE__S_AXI_GP{gp}": 1, f"PSU__SAXIGP{gp}__DATA_WIDTH": width})
-    params = {f"i_saxihp{n}_fpd_aclk": ClockSignal(clock)}
-    for name in ("aw", "ar"):
-        channel = getattr(port, name)
+    params = {f"i_saxi{name.lower()}_fpd_aclk": ClockSignal(clock)}
+    for way in ("aw", "ar"):
+        channel = getattr(port, way)
         for field in ("id", "addr", "len", "size", "burst", "lock", "cache", "prot", "qos", "valid"):
-            params[f"i_saxigp{gp}_{name}{field}"] = getattr(channel, field)
-        params[f"i_saxigp{gp}_{name}user"] = 0
-        params[f"o_saxigp{gp}_{name}ready"] = channel.ready
+            params[f"i_saxigp{gp}_{way}{field}"] = getattr(channel, field)
+        params[f"i_saxigp{gp}_{way}user"] = 0
+        params[f"o_saxigp{gp}_{way}ready"] = channel.ready
     for field in ("data", "strb", "last", "valid"):
         params[f"i_saxigp{gp}_w{field}"] = getattr(port.w, field)
     params[f"o_saxigp{gp}_wready"] = port.w.ready
-    for name, fields in (("b", ("id", "resp", "valid")), ("r", ("id", "data", "resp", "last", "valid"))):
-        channel = getattr(port, name)
+    for way, fields in (("b", ("id", "resp", "valid")), ("r", ("id", "data", "resp", "last", "valid"))):
+        channel = getattr(port, way)
         for field in fields:
-            params[f"o_saxigp{gp}_{name}{field}"] = getattr(channel, field)
-        params[f"i_saxigp{gp}_{name}ready"] = channel.ready
+            params[f"o_saxigp{gp}_{way}{field}"] = getattr(channel, field)
+        params[f"i_saxigp{gp}_{way}ready"] = channel.ready
     cpu.cpu_params.update(params)
     return port
 
