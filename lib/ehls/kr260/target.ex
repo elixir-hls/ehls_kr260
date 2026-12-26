@@ -5,7 +5,7 @@ defmodule EHLS.KR260.Target do
 
   | step | does | runs again when |
   |---|---|---|
-  | `kernels` | the circuits, checked in simulation, and `build/gen/hw_kernels.erl` | lib/ or the packages' Elixir changed |
+  | `kernels` | the circuits, checked in simulation, and `build/gen/hw_kernels.erl` | the application's or the packages' Elixir changed |
   | `soc` | LiteX and Vivado: the bitstream | the circuits' files or the gateware changed |
   | `overlay` | the application's `priv/ehls`: bitstream, device tree overlay, address map | the SoC changed |
 
@@ -14,6 +14,8 @@ defmodule EHLS.KR260.Target do
 
       def project, do: [..., elixirc_paths: ["lib", "deps/my_library/lib"]]
       defp deps, do: [..., {:my_library, "~> 1.0", compile: false, app: false}]
+
+  Those given for one `MIX_ENV` only, `test/support` say, count in that one only.
 
   Then `mix firmware` and `mix upload`, as for any Nerves application: it takes `priv/ehls`, and `build/gen` once it is in
   its `erlc_paths`. All of them with `MIX_TARGET=kr260`.
@@ -94,7 +96,8 @@ defmodule EHLS.KR260.Target do
   def steps(project) do
     ehls = EHLS.Project.dep_path(:elixir_hls)
     nerves = EHLS.Project.dep_path(:ehls_nerves)
-    pkgs = Enum.map(EHLS.Project.blocks(project), &EHLS.Project.dep_path/1)
+    blocks = EHLS.Project.blocks(project)
+    pkgs = Enum.map(blocks, &EHLS.Project.dep_path/1)
     files = kernel_files(project)
     junk = [~r{/sim_[^/]*$}, ~r{elixirc\.log$}, ~r{__pycache__}, ~r{\.pyc$}]
 
@@ -103,11 +106,11 @@ defmodule EHLS.KR260.Target do
         name: :kernels,
         doc: "the circuits, checked in simulation (mix ehls.compile)",
         inputs:
-          Enum.map(sources(), &"#{&1}/**/*.ex") ++
+          Enum.map(sources(), &pattern/1) ++
             ["#{ehls}/lib/**/*", "#{ehls}/priv/**/*", "#{nerves}/lib/ehls/runtime/*.ex", board_gpio()] ++
             for(p <- pkgs, do: "#{p}/lib/**/*.ex"),
         exclude: junk,
-        values: {files, EHLS.Project.blocks(project), EHLS.Backend.env(__MODULE__)},
+        values: {files, blocks, EHLS.Backend.env(__MODULE__)},
         outputs: ["build/hw/kernels.json", "build/gen/hw_kernels.erl"],
         needs: [:circt_bin],
         run: fn -> kernels(project, files, pkgs) end
@@ -139,7 +142,9 @@ defmodule EHLS.KR260.Target do
 
   # in the application's own Mix project: the runtime backend and the application's other modules are found there
   defp kernels(project, files, pkgs) do
-    with_ = for p <- pkgs, f <- Path.wildcard(Path.join(p, "lib/*.ex")), arg <- ["--with", f], do: arg
+    # (a package compiled as a part of the application has its circuits among `files`)
+    own = Enum.map(sources(), &Path.expand(&1, project.root))
+    with_ = for p <- pkgs, Path.expand("lib", p) not in own, f <- Path.wildcard(Path.join(p, "lib/*.ex")), arg <- ["--with", f], do: arg
 
     EHLS.Build.cmd!("mix", ["ehls.compile", "--out", project.build] ++ with_ ++ files,
       cd: project.root,
@@ -250,14 +255,17 @@ defmodule EHLS.KR260.Target do
     """
   end
 
+  # what Mix compiles the application from: directories, or single files
   defp sources, do: Mix.Project.config()[:elixirc_paths]
+  defp pattern(path), do: if(File.regular?(path), do: path, else: "#{path}/**/*.ex")
 
   # the files with `use EHLS` only: a Nerves application's others ask Mix for the target as they are compiled, which
   # elixirc cannot answer
   defp kernel_files(project) do
-    for dir <- sources(),
-        f <- Path.wildcard(Path.join(Path.expand(dir, project.root), "**/*.ex")) |> Enum.sort(),
+    for path <- sources(),
+        f <- path |> Path.expand(project.root) |> pattern() |> Path.wildcard() |> Enum.sort(),
         File.read!(f) =~ ~r/^\s*use EHLS\b/m,
+        uniq: true,
         do: Path.relative_to(f, project.root)
   end
 end
