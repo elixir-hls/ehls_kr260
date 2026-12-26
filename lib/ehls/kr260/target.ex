@@ -9,6 +9,12 @@ defmodule EHLS.KR260.Target do
   | `soc` | LiteX and Vivado: the bitstream | the circuits' files or the gateware changed |
   | `overlay` | the application's `priv/ehls`: bitstream, device tree overlay, address map | the SoC changed |
 
+  The circuits are those of the directories Mix compiles the application from (`elixirc_paths:`, `lib/` unless given): so also a library's with circuits of
+  its own, compiled as a part of the application:
+
+      def project, do: [..., elixirc_paths: ["lib", "deps/my_library/lib"]]
+      defp deps, do: [..., {:my_library, "~> 1.0", compile: false, app: false}]
+
   Then `mix firmware` and `mix upload`, as for any Nerves application: it takes `priv/ehls`, and `build/gen` once it is in
   its `erlc_paths`. All of them with `MIX_TARGET=kr260`.
 
@@ -97,7 +103,8 @@ defmodule EHLS.KR260.Target do
         name: :kernels,
         doc: "the circuits, checked in simulation (mix ehls.compile)",
         inputs:
-          ["lib/**/*.ex", "#{ehls}/lib/**/*", "#{ehls}/priv/**/*", "#{nerves}/lib/ehls/runtime/*.ex", board_gpio()] ++
+          Enum.map(sources(), &"#{&1}/**/*.ex") ++
+            ["#{ehls}/lib/**/*", "#{ehls}/priv/**/*", "#{nerves}/lib/ehls/runtime/*.ex", board_gpio()] ++
             for(p <- pkgs, do: "#{p}/lib/**/*.ex"),
         exclude: junk,
         values: {files, EHLS.Project.blocks(project), EHLS.Backend.env(__MODULE__)},
@@ -127,7 +134,8 @@ defmodule EHLS.KR260.Target do
     ]
   end
 
-  defp kernels(_project, [], _pkgs), do: Mix.raise("no circuits: no file of lib/ has `use EHLS`")
+  defp kernels(_project, [], _pkgs),
+    do: Mix.raise("no circuits: no file of #{Enum.join(sources(), ", ")} has `use EHLS`")
 
   # in the application's own Mix project: the runtime backend and the application's other modules are found there
   defp kernels(project, files, pkgs) do
@@ -242,10 +250,13 @@ defmodule EHLS.KR260.Target do
     """
   end
 
+  defp sources, do: Mix.Project.config()[:elixirc_paths]
+
   # the files with `use EHLS` only: a Nerves application's others ask Mix for the target as they are compiled, which
   # elixirc cannot answer
   defp kernel_files(project) do
-    for f <- Path.wildcard(Path.join(project.root, "lib/**/*.ex")) |> Enum.sort(),
+    for dir <- sources(),
+        f <- Path.wildcard(Path.join(Path.expand(dir, project.root), "**/*.ex")) |> Enum.sort(),
         File.read!(f) =~ ~r/^\s*use EHLS\b/m,
         do: Path.relative_to(f, project.root)
   end
