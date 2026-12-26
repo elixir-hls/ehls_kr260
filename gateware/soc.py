@@ -93,6 +93,8 @@ class SoC(SoCCore):
             DoubledPort(add_hp(self.cpu, name, STORAGE_WIDTH, "fast")) for name in ("HP1", "HP3", "HPC0", "HPC1")]
         self.sdram = SimpleNamespace(crossbar=self.hp0, storage=storage)
         hls_litex.add_hls(self, hw_dir, packages, device=usp_litex)
+        # (the circuits' own large memories, which hls_litex does not see: elixir-hls priv/pipeline_hw.py)
+        platform.toolchain.pre_synthesis_commands.append("set_property verilog_define EHLS_ULTRARAM=1 [current_fileset]")
 
 
 def main():
