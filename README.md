@@ -32,8 +32,9 @@ config :elixir_hls, target: :kr260
 defmodule MyApp.Blink do
   use EHLS, blocks: [{EHLS.GPIO, board: [:led0, :led1]}]
 
-  defhls blink(_t :: u32, n :: u1) :: {u1, u1} do
-    {n, n + 1}
+  @spec blink(u32, u1) :: {u1, u1}
+  def blink(_tick, n) do
+    {n, 1 - n}
   end
 
   definstance blinker do
