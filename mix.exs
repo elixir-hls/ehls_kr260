@@ -24,7 +24,7 @@ defmodule EHLSKR260.MixProject do
       # ELIXIR_HLS, EHLS_NERVES: working copies
       if(path = System.get_env("ELIXIR_HLS"),
         do: {:elixir_hls, path: path},
-        else: {:elixir_hls, git: "https://github.com/elixir-hls/elixir-hls-dev.git", branch: "main"}
+        else: {:elixir_hls, "~> 0.4"}
       ),
       if(path = System.get_env("EHLS_NERVES"),
         do: {:ehls_nerves, path: path},

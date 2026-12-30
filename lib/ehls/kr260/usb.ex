@@ -31,7 +31,7 @@ defmodule EHLS.KR260.USB do
   unloaded.
   """
   @compile {:no_warn_undefined, :hw_kernels}
-  @behaviour EHLS.Blocks
+  use EHLS.Blocks
   alias EHLS.Nerves.IO, as: Regs
 
   @gateware "kr260_usb"
@@ -39,9 +39,6 @@ defmodule EHLS.KR260.USB do
   @w ~w(transfer_ring transfer_ring_high event_ring event_ring_high buffer buffer_high doorbell interrupter doorbell_value
         interrupter_number event_trbs buffers buffer_size run)a
   @r ~w(error transfers)a
-
-  @impl true
-  def soc, do: :litex
 
   @impl true
   def gateware, do: @gateware
@@ -54,9 +51,6 @@ defmodule EHLS.KR260.USB do
 
   @impl true
   def types, do: %{usb_bulk_in: {nil, :u8}, usb_bulk_out: {:u8, nil}}
-
-  @impl true
-  def peripherals, do: []
 
   @impl true
   def registers do
